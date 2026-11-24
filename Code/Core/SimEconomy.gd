@@ -1,7 +1,7 @@
 class_name SimEconomy
 extends RefCounted
 ## 预算与解锁。
-## 设计口径（v14.5）：成本按关卡解锁累积，不是每波重置；拆除全额退还。
+## 设计口径（v14.5）：成本按关卡解锁累积，不是每波重置；拆除返还 70%（见 Sim.RemoveAt）。
 ## 因此这里只有「余额」与「已解锁集合」两样东西，没有租金、没有破产。
 
 var budget: int = 0

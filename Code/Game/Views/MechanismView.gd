@@ -1,7 +1,7 @@
 class_name MechanismView
 extends Node3D
-## 顶足机关：底座 + 顶杆 + 插槽。
-## 顶杆伸出的长度直接反映它此刻是否在发力（pushing）。
+## 鬼能机关表现层：顶足 / 长撬 / 节拍 / 共鸣腔 / 传声筒各有清晰剪影，
+## 并带缺电/空槽脉动提醒环，玩家一眼就能看出哪台机关快断电。
 
 var id: int = -1
 var _rod: MeshInstance3D
@@ -13,6 +13,9 @@ var _rod_len: float = 0.22
 var _reach: float = 0.62
 var _ring: MeshInstance3D
 var _ring_mat: StandardMaterial3D
+var _warn_ring: MeshInstance3D
+var _warn_mat: StandardMaterial3D
+var _effect: String = "push"
 
 
 func Bind(sim: Sim, mech_id: int) -> void:
@@ -20,6 +23,7 @@ func Bind(sim: Sim, mech_id: int) -> void:
 	var m: SimMechanism = sim.mechanisms.get(mech_id)
 	if m != null:
 		_build(m)
+		position = Vector3(m.base.x, 0.0, m.base.y)
 
 
 func _build(m: SimMechanism) -> void:
@@ -28,6 +32,7 @@ func _build(m: SimMechanism) -> void:
 	var slot_color := Color(String(geo.get("slot_color", "#5be0c0")))
 	var base_arr: Array = geo.get("base", [0.78, 0.32, 0.78])
 	_reach = m.reach
+	_effect = m.effect
 
 	_base_mat = Palette.Solid(base_color.darkened(0.35), 0.7, 0.35)
 	var base := MeshInstance3D.new()
@@ -49,55 +54,117 @@ func _build(m: SimMechanism) -> void:
 	collar.position = Vector3(0, float(base_arr[1]) + 0.06, 0)
 	add_child(collar)
 
+	_build_warn_ring(float(base_arr[1]) + 0.04)
+
 	if m.ModifiesGhosts():
-		# 改鬼机关没有顶杆：一圈浮在底座上的环，工作时呼吸。
-		_ring = MeshInstance3D.new()
-		var torus := TorusMesh.new()
-		torus.inner_radius = 0.26
-		torus.outer_radius = 0.33
-		torus.rings = 28
-		torus.ring_segments = 8
-		_ring.mesh = torus
-		_ring.rotation.x = PI * 0.5
-		_ring.position = Vector3(0, float(base_arr[1]) + 0.3, 0)
-		_ring_mat = Palette.Glow(slot_color, 0.0)
-		_ring.material_override = _ring_mat
-		add_child(_ring)
+		_build_modifier_parts(m, base_color, slot_color, float(base_arr[1]))
 		_build_slot(float(base_arr[1]), slot_color)
 		return
 
-	# 顶杆沿本地 +Z
+	# 顶杆沿本地 +Z（长撬更粗且带横梁，一眼分辨单点顶足 vs 整段长撬）
+	var is_crank := m.effect == "crank"
 	_rod = MeshInstance3D.new()
 	var rod_mesh := BoxMesh.new()
-	rod_mesh.size = Vector3(0.12, 0.12, 1.0)
+	rod_mesh.size = Vector3(0.16 if is_crank else 0.12, 0.12, 1.0)
 	_rod.mesh = rod_mesh
-	_rod.material_override = Palette.Solid(base_color.lightened(0.15), 0.85, 0.25)
+	_rod.material_override = Palette.Solid(base_color.lightened(0.20 if is_crank else 0.15), 0.85, 0.25)
 	_rod.position = Vector3(0, float(base_arr[1]) * 0.8, 0.22 * 0.5)
 	_rod.scale = Vector3(1, 1, 0.22)
 	add_child(_rod)
 
-	# 活塞筒，让「顶」这个动作有来源
 	var housing := MeshInstance3D.new()
 	var housing_mesh := BoxMesh.new()
-	housing_mesh.size = Vector3(0.26, 0.24, 0.34)
+	housing_mesh.size = Vector3(0.28 if is_crank else 0.26, 0.24, 0.36)
 	housing.mesh = housing_mesh
 	housing.material_override = Palette.Solid(base_color.darkened(0.2), 0.75, 0.3)
 	housing.position = Vector3(0, float(base_arr[1]) * 0.8 + 0.04, 0.16)
 	add_child(housing)
 
 	_head = MeshInstance3D.new()
-	var head_mesh := SphereMesh.new()
-	head_mesh.radius = 0.1
-	head_mesh.height = 0.2
-	head_mesh.radial_segments = 12
-	head_mesh.rings = 6
-	_head.mesh = head_mesh
-	_head.material_override = Palette.Solid(base_color.lightened(0.3), 0.9, 0.2)
+	if is_crank:
+		var bar := BoxMesh.new()
+		bar.size = Vector3(0.46, 0.12, 0.14)
+		_head.mesh = bar
+	else:
+		var head_mesh := SphereMesh.new()
+		head_mesh.radius = 0.105
+		head_mesh.height = 0.21
+		head_mesh.radial_segments = 12
+		head_mesh.rings = 6
+		_head.mesh = head_mesh
+	_head.material_override = Palette.Solid(base_color.lightened(0.32), 0.9, 0.2)
 	_head.position = Vector3(0, float(base_arr[1]) * 0.8, 0.22)
 	add_child(_head)
 
-	# 插槽
 	_build_slot(float(base_arr[1]), slot_color)
+
+
+func _build_modifier_parts(m: SimMechanism, base_color: Color, slot_color: Color, bh: float) -> void:
+	match m.effect:
+		"tune":
+			# 节拍机关：双音叉立柱 + 顶部节拍环
+			for side in [-1.0, 1.0]:
+				var prong := MeshInstance3D.new()
+				var box := BoxMesh.new()
+				box.size = Vector3(0.08, 0.56, 0.08)
+				prong.mesh = box
+				prong.material_override = Palette.Solid(base_color.lightened(0.18), 0.85, 0.25)
+				prong.position = Vector3(0.22 * side, bh + 0.28, 0)
+				add_child(prong)
+		"amp":
+			# 共鸣腔：双环共鸣罩
+			var drum := MeshInstance3D.new()
+			var cyl := CylinderMesh.new()
+			cyl.top_radius = 0.30
+			cyl.bottom_radius = 0.24
+			cyl.height = 0.24
+			cyl.radial_segments = 16
+			drum.mesh = cyl
+			drum.material_override = Palette.Solid(base_color, 0.6, 0.32)
+			drum.position = Vector3(0, bh + 0.12, 0)
+			add_child(drum)
+		"reach":
+			# 传声筒：向上张开的号角
+			var horn := MeshInstance3D.new()
+			var cone := CylinderMesh.new()
+			cone.top_radius = 0.34
+			cone.bottom_radius = 0.14
+			cone.height = 0.34
+			cone.radial_segments = 18
+			horn.mesh = cone
+			horn.material_override = Palette.Solid(base_color.lightened(0.1), 0.75, 0.3)
+			horn.position = Vector3(0, bh + 0.18, 0)
+			add_child(horn)
+
+	_ring = MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.26
+	torus.outer_radius = 0.33
+	torus.rings = 28
+	torus.ring_segments = 8
+	_ring.mesh = torus
+	_ring.rotation.x = PI * 0.5
+	_ring.position = Vector3(0, bh + 0.36, 0)
+	_ring_mat = Palette.Glow(slot_color, 0.0)
+	_ring.material_override = _ring_mat
+	add_child(_ring)
+
+
+func _build_warn_ring(y: float) -> void:
+	_warn_ring = MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.36
+	torus.outer_radius = 0.43
+	torus.rings = 24
+	torus.ring_segments = 6
+	_warn_ring.mesh = torus
+	_warn_ring.rotation.x = PI * 0.5
+	_warn_ring.position = Vector3(0, y, 0)
+	_warn_mat = Palette.Additive(Palette.WARN, 0.0)
+	_warn_ring.material_override = _warn_mat
+	_warn_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_warn_ring.visible = false
+	add_child(_warn_ring)
 
 
 func _build_slot(base_height: float, slot_color: Color) -> void:
@@ -133,18 +200,39 @@ func Sync(sim: Sim, now: float, dt: float) -> void:
 		_head.position.z = _rod_len
 	if _ring != null:
 		_ring.visible = true
-		var s := 1.0 if not m.pushing else (1.0 + 0.10 * sin(now * 4.0))
+		var s := 1.0 if not m.pushing else (1.0 + 0.11 * sin(now * 4.5))
 		_ring.scale = Vector3.ONE * s
-		_ring_mat.emission_energy_multiplier = 0.0 if not m.pushing else (0.7 + 0.5 * sin(now * 4.0))
+		_ring_mat.emission_energy_multiplier = 0.05 if not m.pushing else (0.85 + 0.55 * sin(now * 4.5))
 
+	var charge := 0.0
+	var has_crystal := false
 	if m.crystal_id >= 0 and sim.crystals.has(m.crystal_id):
 		var c: SimCrystal = sim.crystals[m.crystal_id]
+		has_crystal = true
+		charge = c.charge
 		_slot.visible = true
 		var ratio := clampf(c.charge / maxf(c.capacity, 0.001), 0.0, 1.0)
-		_slot_mat.emission_energy_multiplier = 0.25 + ratio * 2.2
-		_slot.scale = Vector3.ONE * (0.85 + 0.15 * ratio)
+		_slot_mat.emission_energy_multiplier = 0.22 + ratio * 2.2
+		_slot.scale = Vector3.ONE * (0.82 + 0.18 * ratio)
 	else:
 		_slot.visible = false
+
+	# 缺电 / 即将耗尽告警环：空槽微亮琥珀，<=1 单位且在耗尽前闪红橙
+	if _warn_ring != null:
+		if not has_crystal:
+			_warn_ring.visible = true
+			var blink := 0.18 + 0.16 * (0.5 + 0.5 * sin(now * 3.0))
+			_warn_mat.albedo_color = Color(Palette.WARN.r, Palette.WARN.g, Palette.WARN.b, blink)
+		elif charge < 1.0:
+			_warn_ring.visible = true
+			var blink2 := 0.30 + 0.35 * (0.5 + 0.5 * sin(now * 7.5))
+			_warn_mat.albedo_color = Color(Palette.DANGER.r, Palette.DANGER.g, Palette.DANGER.b, blink2)
+		elif charge <= 1.05:
+			_warn_ring.visible = true
+			var blink3 := 0.20 + 0.25 * (0.5 + 0.5 * sin(now * 5.5))
+			_warn_mat.albedo_color = Color(Palette.WARN.r, Palette.WARN.g, Palette.WARN.b, blink3)
+		else:
+			_warn_ring.visible = false
 
 	var glow := 0.0
 	if m.pushing:

@@ -1,12 +1,14 @@
 class_name SwapperView
 extends Node3D
-## 搬运手：一个会转的机械臂。换晶时爪尖发亮——
-## 它没有槽、不存晶，只负责把地上的充能晶和机关里的空晶对调。
+## 搬运手 / 装卸臂的表现层。
+## 装卸臂（source="belt"）明确标出「正前方来料（青色箭标）」与「背后回程（琥珀条）」，
+## 解决「有朝向规则却看不出朝哪」的可读性问题。
 
 var id: int = -1
 var _arm: Node3D
 var _arm_mat: StandardMaterial3D
 var _claw_mat: StandardMaterial3D
+var _is_belt: bool = false
 
 
 func Bind(sim: Sim, swapper_id: int) -> void:
@@ -14,6 +16,7 @@ func Bind(sim: Sim, swapper_id: int) -> void:
 	var s: SimSwapper = sim.swappers.get(swapper_id)
 	if s != null:
 		_build(s)
+		position = Vector3(s.base.x, 0.0, s.base.y)
 
 
 func _build(s: SimSwapper) -> void:
@@ -22,6 +25,7 @@ func _build(s: SimSwapper) -> void:
 	var claw_color := Color(String(geo.get("claw_color", "#5be0c0")))
 	var base_arr: Array = geo.get("base", [0.66, 0.24, 0.66])
 	var arm_len := float(geo.get("arm", 0.46))
+	_is_belt = s.source == "belt"
 
 	var base := MeshInstance3D.new()
 	var base_mesh := BoxMesh.new()
@@ -30,6 +34,34 @@ func _build(s: SimSwapper) -> void:
 	base.material_override = Palette.Solid(color.darkened(0.45), 0.6, 0.4)
 	base.position = Vector3(0, float(base_arr[1]) * 0.5, 0)
 	add_child(base)
+
+	# 装卸臂：正前方（+Z）青色来料指示箭，背后（-Z）琥珀色回程吐料条
+	if _is_belt:
+		var bh := float(base_arr[1])
+		var intake := MeshInstance3D.new()
+		var im := BoxMesh.new()
+		im.size = Vector3(0.32, 0.05, 0.14)
+		intake.mesh = im
+		intake.material_override = Palette.Glow(Palette.ACCENT, 1.5)
+		intake.position = Vector3(0, bh + 0.025, float(base_arr[2]) * 0.42)
+		add_child(intake)
+
+		var tip := MeshInstance3D.new()
+		var tm := BoxMesh.new()
+		tm.size = Vector3(0.14, 0.05, 0.14)
+		tip.mesh = tm
+		tip.material_override = Palette.Glow(Palette.ACCENT, 1.8)
+		tip.position = Vector3(0, bh + 0.025, float(base_arr[2]) * 0.52)
+		tip.rotation.y = PI * 0.25
+		add_child(tip)
+
+		var out_bar := MeshInstance3D.new()
+		var om := BoxMesh.new()
+		om.size = Vector3(0.38, 0.04, 0.09)
+		out_bar.mesh = om
+		out_bar.material_override = Palette.Glow(Palette.WARN, 1.2)
+		out_bar.position = Vector3(0, bh + 0.025, -float(base_arr[2]) * 0.44)
+		add_child(out_bar)
 
 	var post := MeshInstance3D.new()
 	var post_mesh := CylinderMesh.new()
@@ -49,22 +81,22 @@ func _build(s: SimSwapper) -> void:
 	_arm_mat = Palette.Glow(color.lightened(0.1), 0.0)
 	var beam := MeshInstance3D.new()
 	var beam_mesh := BoxMesh.new()
-	beam_mesh.size = Vector3(arm_len, 0.07, 0.07)
+	beam_mesh.size = Vector3(0.08, 0.08, arm_len)
 	beam.mesh = beam_mesh
 	beam.material_override = _arm_mat
-	beam.position = Vector3(arm_len * 0.5, 0, 0)
+	beam.position = Vector3(0, 0, arm_len * 0.5)
 	_arm.add_child(beam)
 
-	_claw_mat = Palette.Glow(claw_color, 0.4)
+	_claw_mat = Palette.Glow(claw_color, 0.45)
 	var claw := MeshInstance3D.new()
 	var claw_mesh := SphereMesh.new()
-	claw_mesh.radius = 0.1
-	claw_mesh.height = 0.2
+	claw_mesh.radius = 0.105
+	claw_mesh.height = 0.21
 	claw_mesh.radial_segments = 10
 	claw_mesh.rings = 5
 	claw.mesh = claw_mesh
 	claw.material_override = _claw_mat
-	claw.position = Vector3(arm_len, 0, 0)
+	claw.position = Vector3(0, 0, arm_len)
 	_arm.add_child(claw)
 
 
@@ -75,11 +107,21 @@ func Sync(sim: Sim, now: float, _dt: float) -> void:
 		return
 	visible = true
 	position = Vector3(s.base.x, 0.0, s.base.y)
-	_arm.rotation.y = now * 1.1
+	if _is_belt:
+		var dir := s.FacingDir()
+		rotation.y = atan2(dir.x, dir.y)
+		# 装卸臂沿正前(+Z)↔背后(-Z)往复摆动，工作瞬间快速甩向来料侧
+		var swing := sin(now * 2.2) * 0.55
+		if s.work_pulse > 0.0:
+			swing = lerpf(PI, 0.0, clampf(s.work_pulse / 0.5, 0.0, 1.0))
+		_arm.rotation.y = swing
+	else:
+		rotation.y = 0.0
+		_arm.rotation.y = now * 1.15
 
 	var glow := 0.0
 	if s.work_pulse > 0.0:
 		glow = clampf(s.work_pulse / 0.5, 0.0, 1.0)
-	_arm_mat.emission_energy_multiplier = glow * 1.6
-	_claw_mat.emission_energy_multiplier = 0.4 + glow * 2.4
-	_arm.scale = Vector3.ONE * (1.0 + glow * 0.08)
+	_arm_mat.emission_energy_multiplier = glow * 1.7
+	_claw_mat.emission_energy_multiplier = 0.45 + glow * 2.5
+	_arm.scale = Vector3.ONE * (1.0 + glow * 0.10)

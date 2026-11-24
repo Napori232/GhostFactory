@@ -1,15 +1,17 @@
 {
   "id": "01",
-  "name": "第一夜 · 翘脚",
-  "subtitle": "魅从四面来 · 守住中央",
+  "name": "第一夜 · 启机与自转",
+  "subtitle": "破译翘脚鬼 · 同相清场线 · 搭建第一条自动换晶线",
+  "badge": "启蒙 · 早期自动化",
+  "featured_ghosts": ["waver"],
   "next_level": "02",
   "grid": { "w": 13, "h": 13 },
   "buildable": { "x": 1, "y": 1, "w": 11, "h": 11 },
   "center_radius": 1.6,
   "spawn_radius": 8.0,
   "max_breaches": 10,
-  "budget": 90,
-  "unlocks": ["waver", "pusher", "crystal"],
+  "budget": 50,
+  "unlocks": ["waver", "pusher", "hand", "crystal"],
   "initial": [
     { "kind": "ghost", "type": "waver", "cell": [3, 8], "facing": 0 }
   ],
@@ -19,12 +21,12 @@
     { "cell": [3, 6], "charge": 0 }
   ],
   "hints": [
-    { "when": "no_mechanism", "text": "把一台顶足机关摆到翘脚鬼翘起的那只脚边（R 键转朝向），它才顶得到。" },
-    { "when": "no_power", "text": "机关要电。点地上的充能鬼晶，再点机关，把晶插进槽里。" },
-    { "when": "swing_available", "text": "新图纸：摆臂鬼。它和翘脚鬼踩同一个拍子——摆在哪里，比摆几只更重要。" },
-    { "when": "resonance", "text": "两只同频鬼还不够：再补一只，让它们在同一拍一起脉冲，整台机器会打出共振波段。" },
+    { "when": "lab_prep", "text": "试机阶段（物理实时运转，无敌人催促）：给翘脚鬼装上顶足机关并插晶，也可放搬运手试跑自动换晶，准备好按 F 开波！" },
+    { "when": "no_mechanism", "text": "把一台顶足机关摆到翘脚鬼翘起的那只脚边（悬停自动对准，R 可微调），它才顶得到。" },
+    { "when": "no_power", "text": "机关要电：按住充能鬼晶拖进机关槽里，或直接摆一台「搬运手」帮你自动换晶。" },
+    { "when": "resonance", "text": "两只同频鬼已叠出清场线；补到三只同拍脉冲，整台机器会打出共振波段。" },
     { "when": "ghost_idle", "text": "鬼自己不会动。顶到它立正，它才会按自己的周期发脉冲。" },
-    { "when": "default", "text": "热力图越亮，伤害越高；越过清场线的地方，魅会被直接抹掉。" }
+    { "when": "default", "text": "清波后已解锁传送带与装卸臂：把供能做成自转产线，告别拼手速手搬！" }
   ],
   "waves": [
     {
@@ -36,29 +38,29 @@
     {
       "prep": 30.0,
       "groups": [
-        { "count": 4, "interval": 2.0, "center_deg": 90, "arc_deg": 70, "hp": 50, "speed": 0.55 },
+        { "count": 4, "interval": 2.0, "center_deg": 90, "arc_deg": 70, "hp": 45, "speed": 0.55 },
         { "count": 2, "interval": 1.6, "center_deg": 270, "arc_deg": 0, "hp": 24, "speed": 0.95 }
       ]
     },
     {
       "prep": 30.0,
       "groups": [
-        { "count": 4, "interval": 2.0, "center_deg": 90, "arc_deg": 80, "hp": 55, "speed": 0.55 },
-        { "count": 2, "interval": 3.0, "center_deg": 270, "arc_deg": 0, "hp": 95, "speed": 0.40, "armor": 0.5 }
+        { "count": 4, "interval": 2.0, "center_deg": 90, "arc_deg": 80, "hp": 53, "speed": 0.55 },
+        { "count": 2, "interval": 3.0, "center_deg": 270, "arc_deg": 0, "hp": 92, "speed": 0.40, "armor": 0.5 }
       ]
     },
     {
       "prep": 30.0,
       "groups": [
-        { "count": 1, "interval": 1.0, "center_deg": 135, "arc_deg": 0, "hp": 280, "speed": 0.17, "armor": 0.2, "boss": true },
+        { "count": 1, "interval": 1.0, "center_deg": 135, "arc_deg": 0, "hp": 280, "speed": 0.17, "armor": 0.2, "boss": true, "radius": 6.5 },
         { "count": 4, "interval": 1.4, "center_deg": 0, "arc_deg": 360, "hp": 22, "speed": 0.95 }
       ]
     }
   ],
   "rewards": [
-    { "budget": 20, "unlock": "swing" },
-    { "budget": 20, "unlock": "hand" },
-    { "budget": 24 },
-    { "budget": 10 }
+    { "budget": 24, "unlock": "belt" },
+    { "budget": 26, "unlock": "arm" },
+    { "budget": 28 },
+    { "budget": 24 }
   ]
 }

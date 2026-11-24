@@ -37,6 +37,10 @@ static func Tags(stats: Dictionary, breaches: int) -> Array:
 		tags.append("越界者")
 	if int(stats.get("annexed", 0)) >= 2:
 		tags.append("收编者")
+	if int(stats.get("strikes", 0)) >= 3:
+		tags.append("机巧师")
+	if int(stats.get("relay_pulses", 0)) >= 4:
+		tags.append("接力网")
 	return tags
 
 

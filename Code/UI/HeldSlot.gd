@@ -39,7 +39,7 @@ class CrystalIcon extends Control:
 
 func _ready() -> void:
 	add_theme_constant_override("separation", 6)
-	custom_minimum_size = Vector2(286, 28)
+	custom_minimum_size = Vector2(258, 28)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	_icon = CrystalIcon.new()
@@ -58,6 +58,7 @@ func _ready() -> void:
 	_charge_label = Label.new()
 	_charge_label.text = "0 / 5"
 	_charge_label.add_theme_font_size_override("font_size", 14)
+	_charge_label.add_theme_font_override("font", ThemeFactory.MonoFont())
 	_charge_label.add_theme_color_override("font_color", Palette.TEXT)
 	_charge_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_charge_label)

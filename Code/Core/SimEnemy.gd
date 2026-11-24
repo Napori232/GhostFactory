@@ -16,6 +16,8 @@ var armor: float = 1.0
 var boss: bool = false
 ## 正在啃食越界造物的累计时间（到 outlaw_attack_time 就拆掉它）。
 var attack_timer: float = 0.0
+## 正在啃食的越界造物格（(-1,-1) 表示没有在啃食）。纯读状态，供视图画咬合反馈。
+var chew_cell: Vector2i = Vector2i(-1, -1)
 
 
 func Configure(id_: int, pos_: Vector2, hp_: float, speed_: float, armor_: float = 1.0, boss_: bool = false) -> SimEnemy:

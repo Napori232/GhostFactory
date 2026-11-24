@@ -31,7 +31,11 @@ Godot --path . -- --dev-behemoth
 Godot --path . -- --dev-select
 Godot --path . -- --dev-held
 Godot --path . -- --dev-eye
+Godot --path . -- --dev-plan
 Godot --path . -- --dev-click-card
+
+# 数值模型（逐波表 + 预算玩家 before/after）
+Godot --headless --path . -- --dev-balance
 
 # 机械联动 / 鬼晶手感
 Godot --path . -- --dev-link

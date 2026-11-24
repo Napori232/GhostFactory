@@ -19,6 +19,7 @@ func Bind(sim: Sim, belt_id: int) -> void:
 	var b: SimBelt = sim.belts.get(belt_id)
 	if b != null:
 		_build(b)
+		position = Vector3(b.base.x, 0.0, b.base.y)
 
 
 func _build(b: SimBelt) -> void:

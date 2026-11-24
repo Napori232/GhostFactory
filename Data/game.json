@@ -17,5 +17,6 @@
   "resonance_charge_amount": 2.0,
   "effect_amp_cap": 2.2,
   "effect_range_cap": 2.4,
+  "salvage_ratio": 0.7,
   "save_version": 1
 }

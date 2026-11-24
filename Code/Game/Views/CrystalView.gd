@@ -1,10 +1,14 @@
 class_name CrystalView
 extends Node3D
-## 鬼晶：八面体容器。亮度 = 存量，一眼看出「满 / 空」。
+## 鬼晶：半透明外壳 + 随存量缩放的发光内芯。
+## 在传送带上时按 move_timer 平滑滑行，一眼看清满/空与物流流向。
 
 var id: int = -1
-var _mesh: MeshInstance3D
-var _mat: StandardMaterial3D
+var _shell: MeshInstance3D
+var _shell_mat: StandardMaterial3D
+var _core: MeshInstance3D
+var _core_mat: StandardMaterial3D
+var _color: Color = Color(0.31, 0.88, 0.77)
 var held_mode: bool = false
 
 
@@ -12,20 +16,42 @@ func Bind(sim: Sim, crystal_id: int) -> void:
 	id = crystal_id
 	var c: SimCrystal = sim.crystals.get(crystal_id)
 	var geo: Dictionary = c.def.get("geometry", {}) if c != null else {}
-	_build(Color(String(geo.get("color", "#4fe0c4"))), float(geo.get("radius", 0.22)), float(geo.get("height", 0.46)))
+	_color = Color(String(geo.get("color", "#4fe0c4")))
+	_build(_color, float(geo.get("radius", 0.22)), float(geo.get("height", 0.46)))
+	Sync(sim, 0.0, 0.0)
 
 
 func _build(color: Color, radius: float, height: float) -> void:
-	_mesh = MeshInstance3D.new()
-	var mesh := SphereMesh.new()
-	mesh.radius = radius
-	mesh.height = height
-	mesh.radial_segments = 4
-	mesh.rings = 2
-	_mesh.mesh = mesh
-	_mat = Palette.Glow(color, 0.4)
-	_mesh.material_override = _mat
-	add_child(_mesh)
+	# 外壳：空晶呈暗玻璃轮廓，满晶微微透光
+	_shell = MeshInstance3D.new()
+	var outer := SphereMesh.new()
+	outer.radius = radius
+	outer.height = height
+	outer.radial_segments = 4
+	outer.rings = 2
+	_shell.mesh = outer
+	_shell_mat = StandardMaterial3D.new()
+	_shell_mat.albedo_color = Color(color.r, color.g, color.b, 0.40)
+	_shell_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_shell_mat.metallic = 0.2
+	_shell_mat.roughness = 0.2
+	_shell_mat.emission_enabled = true
+	_shell_mat.emission = color
+	_shell_mat.emission_energy_multiplier = 0.1
+	_shell.material_override = _shell_mat
+	add_child(_shell)
+
+	# 内芯：随电量比例放大并自发光
+	_core = MeshInstance3D.new()
+	var inner := SphereMesh.new()
+	inner.radius = radius * 0.76
+	inner.height = height * 0.76
+	inner.radial_segments = 4
+	inner.rings = 2
+	_core.mesh = inner
+	_core_mat = Palette.Glow(color.lightened(0.22), 0.9)
+	_core.material_override = _core_mat
+	add_child(_core)
 
 
 func Sync(sim: Sim, now: float, _dt: float) -> void:
@@ -43,16 +69,29 @@ func Sync(sim: Sim, now: float, _dt: float) -> void:
 		return
 
 	visible = true
+	var has_charge := c.charge >= 1.0
 	if c.slotted_in >= 0 and sim.mechanisms.has(c.slotted_in):
 		var m: SimMechanism = sim.mechanisms[c.slotted_in]
 		position = Vector3(m.base.x, 0.72, m.base.y)
 		scale = Vector3.ONE * 0.62
-		rotation = Vector3(0, now * 1.6, 0)
+		rotation = Vector3(0, now * (1.8 if has_charge else 0.3), 0)
+	elif c.ride_belt >= 0 and sim.belts.has(c.ride_belt):
+		# 在传送带上按 move_timer 平滑滑行，不再一格一跳
+		var b: SimBelt = sim.belts[c.ride_belt]
+		var dir := b.PushDir()
+		var idx := b.items.find(c.id)
+		var progress := clampf(b.move_timer / maxf(0.05, b.MovePeriod()), 0.0, 1.0)
+		var slide := (-0.28 + progress * 0.56) if idx <= 0 else (-0.42 + progress * 0.24)
+		var wp := b.base + dir * slide
+		position = Vector3(wp.x, 0.27, wp.y)
+		scale = Vector3.ONE * 0.88
+		rotation = Vector3(0, now * 1.5 + float(id), 0)
 	elif c.cell.x >= 0:
 		var w := sim.grid.CellToWorld(c.cell)
-		position = Vector3(w.x, 0.34 + sin(now * 1.8 + float(id)) * 0.05, w.y)
-		scale = Vector3.ONE
-		rotation = Vector3(0, now * 1.2 + float(id) + PI * 0.25, 0)
+		var hover_y := (0.36 + sin(now * 2.0 + float(id)) * 0.055) if has_charge else 0.22
+		position = Vector3(w.x, hover_y, w.y)
+		scale = Vector3.ONE * (1.0 if has_charge else 0.88)
+		rotation = Vector3(0, now * (1.3 if has_charge else 0.25) + float(id) + PI * 0.25, 0)
 	else:
 		visible = false
 	_set_energy(c)
@@ -60,4 +99,10 @@ func Sync(sim: Sim, now: float, _dt: float) -> void:
 
 func _set_energy(c: SimCrystal) -> void:
 	var ratio := clampf(c.charge / maxf(c.capacity, 0.001), 0.0, 1.0)
-	_mat.emission_energy_multiplier = 0.06 + ratio * 0.75
+	var charged := c.charge >= 1.0
+	_core.visible = ratio > 0.02
+	if _core.visible:
+		_core.scale = Vector3.ONE * lerpf(0.32, 1.02, ratio)
+		_core_mat.emission_energy_multiplier = 0.25 + ratio * 1.45
+	_shell_mat.albedo_color = Color(_color.r, _color.g, _color.b, 0.45 if charged else 0.22)
+	_shell_mat.emission_energy_multiplier = (0.14 + ratio * 0.45) if charged else 0.02

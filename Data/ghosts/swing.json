@@ -1,8 +1,8 @@
 {
   "id": "swing",
-  "name": "摆臂鬼",
-  "proverb": "它和邻居踩同一个拍子——摆在哪里，比摆几只更重要。",
-  "role": "被动 · 力阈值 · 同频",
+  "name": "快拍摆臂",
+  "proverb": "它的拍子比翘脚鬼快整整一倍——不调频就各自为战，成双成对则是高频风暴。",
+  "role": "被动 · 1.0s 快拍高频 · 近距强振",
   "cost": 14,
   "geometry": {
     "style": "swing",
@@ -27,10 +27,10 @@
     "topple_factor": 1.1
   },
   "pulse": {
-    "amplitude": 1.25,
-    "period": 2.0,
-    "range": 4.5,
+    "amplitude": 1.15,
+    "period": 1.0,
+    "range": 4.4,
     "charges_per_pulse": 1,
-    "charge_amount": 2.0
+    "charge_amount": 1.5
   }
 }

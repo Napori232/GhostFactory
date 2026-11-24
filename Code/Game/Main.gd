@@ -3,6 +3,7 @@ extends Node3D
 ## 它只做「接线」和交互判定，不放玩法规则——规则全在 Sim 里。
 
 const INVALID_CELL := Vector2i(-999, -999)
+const DRAG_THRESHOLD_PX := 8.0
 
 var sim: Sim
 @onready var rig: CameraRig = $CameraRig
@@ -13,14 +14,28 @@ var sim: Sim
 var pending_kind: String = ""
 var pending_type: String = ""
 var pending_facing: int = 0
+var _manual_facing_cell: Vector2i = INVALID_CELL
 var hover_cell: Vector2i = INVALID_CELL
 var _drag_from: Vector2i = INVALID_CELL
+var _drag_press_pos: Vector2 = Vector2.ZERO
+var _drag_active: bool = false
 var _crystal_drag_from: Vector2i = INVALID_CELL
+var _belt_drag_last: Vector2i = INVALID_CELL
+var _rmb_down: bool = false
+var _rmb_dragging: bool = false
+var _rmb_drag_dist: float = 0.0
+var _rmb_press_pos: Vector2 = Vector2.ZERO
+var _gaze_observe_tid: String = ""
+var _gaze_observe_t: float = 0.0
 var _hotkeys: Dictionary = {}   # keycode -> [kind, type_id]
 var _selected_cell: Vector2i = INVALID_CELL
+var _dev_hover_cell: Vector2i = INVALID_CELL
 
 var _accum: float = 0.0
 var _slowmo: float = 0.0
+var _speed_mult: float = 1.0
+var _shake_enabled: bool = true
+var _codex: Codex
 var _save: SaveService
 var _meta: Dictionary = {}
 var _counted_waves: Dictionary = {}
@@ -30,10 +45,18 @@ var _tut_step := -1
 
 func _ready() -> void:
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	CursorFactory.Apply(CursorFactory.Kind.NORMAL)
 	_save = SaveService.new()
 	_meta = _save.LoadMeta()
-	var requested := _requested_level()
-	GameSession.current_level = requested if not requested.is_empty() else String(_meta.get("current_level", "01"))
+	var requested := ""
+	# --level=xx 只在首次启动时生效；从开始界面点卡 / 下一夜 / 重开后重载，以 GameSession 为准，
+	# 否则开发用的 --level 或存档里的旧 current_level 会把刚选的夜覆盖回去。
+	if GameSession.autostart:
+		if GameSession.current_level.is_empty():
+			GameSession.current_level = String(_meta.get("current_level", "01"))
+	else:
+		requested = _requested_level()
+		GameSession.current_level = requested if not requested.is_empty() else String(_meta.get("current_level", "01"))
 	if GameData.Level(GameSession.current_level).is_empty():
 		GameSession.current_level = "01"
 	var requested_mod := _requested_modifier()
@@ -58,14 +81,33 @@ func _ready() -> void:
 	sim.events.Built.connect(_on_structure_changed)
 	sim.events.Removed.connect(_on_structure_changed_removed)
 	sim.events.Moved.connect(_on_structure_moved)
+	sim.events.Rotated.connect(_on_structure_rotated)
+
+	_codex = Codex.new()
+	_codex.LoadList(_meta.get("discoveries", []))
+	_codex.LoadGhostList(_meta.get("discovered_ghosts", []))
+	_codex.LoadGhostIntel(_meta.get("ghost_intel", {}))
+	_codex.Bind(sim)
+	_codex.DiscoveryUnlocked.connect(_on_discovery_unlocked)
+	_codex.GhostDiscovered.connect(_on_ghost_discovered)
+	_codex.GhostIntelAdvanced.connect(_on_ghost_intel_advanced)
 
 	rig.Bind(sim.grid, int(level.get("start_zoom", 1)))
 	world.Bind(sim, rig.camera)
-	hud.Bind(sim)
+	world.SetCodex(_codex)
+	hud.Bind(sim, _codex, _meta)
+	_apply_saved_settings()
 	_connect_hud()
 	_setup_hotkeys()
 	sim.events.TerritoryExpanded.connect(func(_rect: Rect2i, _n: int): rig.RebindLimits(sim.grid))
 	sfx.Bind(sim)
+
+	# 常规玩家游玩时：
+	#   1) 默认进入「试机实验阶段」——物理全速运行，波次倒计时锁定，零压迫摸索新鬼规律；
+	#   2) 默认进入「第一人称观察视角」——贴近本夜的新鬼与机关，按 Tab/G 随时切上帝俯视布局。
+	if not _has_dev_arg():
+		sim.SetPrepHold(true)
+		_enter_eye_smart(false)
 
 	sim.SetPaused(true)
 	if GameSession.autostart:
@@ -80,18 +122,23 @@ func _ready() -> void:
 	_run_dev_args()
 
 
+func _exit_tree() -> void:
+	CursorFactory.ClearCache()
+	ThemeFactory.ClearCache()
+
+
 func _process(delta: float) -> void:
 	if sim == null:
 		return
 	var real_dt := minf(delta, 0.1)
 	if _slowmo > 0.0:
 		_slowmo = maxf(0.0, _slowmo - real_dt)
-	var dt := real_dt * (0.3 if _slowmo > 0.0 else 1.0)
+	var dt := real_dt * (0.3 if _slowmo > 0.0 else _speed_mult)
 	if not sim.paused and sim.run_state == Sim.PLAYING:
 		_accum += dt
 		var step := sim.config.tick_step
 		var guard := 0
-		while _accum >= step and guard < 8:
+		while _accum >= step and guard < 16:
 			sim.Step(step)
 			_accum -= step
 			guard += 1
@@ -99,19 +146,23 @@ func _process(delta: float) -> void:
 		_accum = 0.0
 
 	world.Sync(real_dt)
-	if not hud.IsIntroVisible():
+	world.SetAvatar(rig.plan_pos, sim != null and rig.IsPlan(), rig.plan_facing)
+	if not hud.IsIntroVisible() and not hud.IsModalOpen():
 		rig.Update(real_dt)
 	hud.Refresh(real_dt)
 	# 鼠标在 HUD 上松开时，release 会被 Control 吃掉；下一帧发现键已松开就取消拖拽。
 	if _drag_from != INVALID_CELL and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 		_drag_from = INVALID_CELL
+		_drag_active = false
+		world.SetDragPreview(INVALID_CELL, INVALID_CELL, false)
 	if _crystal_drag_from != INVALID_CELL and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
-		# 拖到 HUD 上松手：晶还在手里，不清掉
 		_crystal_drag_from = INVALID_CELL
-	if rig.IsEye():
-		world.SetCursor(INVALID_CELL, 0, false, false)
-	else:
-		_update_hover()
+	if _belt_drag_last != INVALID_CELL and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_belt_drag_last = INVALID_CELL
+	if (_rmb_down or _rmb_dragging) and (not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or hud.IsIntroVisible() or hud.IsModalOpen() or not rig.IsEye()):
+		_end_rmb_look()
+	_update_hover()
+	_tick_gaze_observe(real_dt)
 	_flush_requested_restore()
 
 
@@ -123,68 +174,187 @@ func _unhandled_input(event: InputEvent) -> void:
 	if sim == null:
 		return
 	if event is InputEventMouseMotion:
-		if rig.IsEye() and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
-			rig.Look(event.relative.x, event.relative.y)
+		if rig.IsEye() and _rmb_down:
+			_rmb_drag_dist += event.relative.length()
+			if not _rmb_dragging and _rmb_drag_dist >= 4.0:
+				_rmb_dragging = true
+				Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+			if _rmb_dragging:
+				rig.Look(event.relative.x, event.relative.y)
+		elif not rig.IsEye() and _belt_drag_last != INVALID_CELL and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			_continue_belt_drag(event.position)
+		elif not rig.IsEye() and _drag_from != INVALID_CELL and not _drag_active and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			if event.position.distance_to(_drag_press_pos) >= DRAG_THRESHOLD_PX:
+				_drag_active = true
 		return
 	if event is InputEventMouseButton:
-		if rig.IsEye():
-			return
+		var aim_pos: Vector2 = event.position
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			if event.pressed:
-				_on_primary_press(event.position)
+				_on_primary_press(aim_pos)
 			else:
-				_on_primary_release(event.position)
+				_on_primary_release(aim_pos)
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			if rig.IsEye():
+				if event.pressed:
+					_rmb_down = true
+					_rmb_dragging = false
+					_rmb_drag_dist = 0.0
+					_rmb_press_pos = event.position
+				else:
+					var was_drag := _rmb_dragging or _rmb_drag_dist >= 4.0
+					_end_rmb_look()
+					if not was_drag:
+						_secondary_click()
+			elif event.pressed:
+				_secondary_click()
 		elif event.pressed:
 			match event.button_index:
-				MOUSE_BUTTON_RIGHT:
-					_secondary_click()
 				MOUSE_BUTTON_WHEEL_UP:
-					rig.Zoom(-1)
+					if rig.IsEye():
+						rig.StepEyeZoom(-1)
+					else:
+						rig.Zoom(-1)
 				MOUSE_BUTTON_WHEEL_DOWN:
-					rig.Zoom(1)
+					if rig.IsEye():
+						rig.StepEyeZoom(1)
+					else:
+						rig.Zoom(1)
 	elif event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
-			KEY_TAB, KEY_V:
-				if not hud.IsIntroVisible():
+			KEY_J:
+				_end_rmb_look()
+				hud.ToggleCodex()
+			KEY_TAB, KEY_V, KEY_G:
+				if not hud.IsIntroVisible() and not hud.IsModalOpen():
 					_toggle_eye()
+			KEY_P:
+				if not hud.IsModalOpen():
+					_toggle_pause()
 			KEY_SPACE:
-				_toggle_pause()
+				# 第一人称下 Space 为垂直升空键（Shift 为下降）；上帝俯视下空格照常暂停
+				if not rig.IsEye() and not hud.IsModalOpen():
+					_toggle_pause()
+			KEY_C:
+				if not hud.IsIntroVisible() and not hud.IsModalOpen():
+					_toggle_speed()
+			KEY_F:
+				if not hud.IsIntroVisible() and not hud.IsModalOpen():
+					_skip_prep()
 			KEY_R:
-				if not rig.IsEye():
-					pending_facing = posmod(pending_facing + 1, 4)
+				if not hud.IsIntroVisible() and not hud.IsModalOpen():
+					if _drag_from != INVALID_CELL:
+						sim.RotateEntity(_drag_from, 1)
+						sfx.Play("rotate", -9.0)
+					elif pending_kind != "":
+						pending_facing = posmod(pending_facing + 1, 4)
+						_manual_facing_cell = hover_cell
+						sfx.Play("rotate", -9.0)
+					elif _selected_cell.x >= 0:
+						_rotate_selected()
+					elif rig.IsEye() and hover_cell.x >= 0 and not sim.CellEntity(hover_cell).is_empty():
+						var rr := sim.RotateEntity(hover_cell, 1)
+						if bool(rr.get("ok", false)):
+							hud.ShowToast("已旋转朝向")
+					else:
+						pending_facing = posmod(pending_facing + 1, 4)
 			KEY_ESCAPE:
-				if rig.IsEye():
-					_toggle_eye()
-				else:
+				if _rmb_dragging:
+					_end_rmb_look()
+					return
+				if hud.CloseTopModal():
+					return
+				if hud.IsIntroVisible():
+					hud.HandleIntroEscape()
+					return
+				if rig.IsPlan():
+					_exit_plan()
+				elif pending_kind != "" or sim.held_crystal >= 0 or _selected_cell.x >= 0 or _drag_from != INVALID_CELL:
 					_cancel()
+				elif not hud.IsIntroVisible():
+					hud.ToggleMenu()
 			KEY_DELETE, KEY_BACKSPACE:
-				_remove_selected()
+				if not hud.IsModalOpen():
+					if _selected_cell.x < 0 and rig.IsEye() and hover_cell.x >= 0 and not sim.CellEntity(hover_cell).is_empty():
+						_select_cell(hover_cell)
+					_remove_selected()
 			KEY_H:
-				if rig.IsEye():
-					_exit_eye()
+				_end_rmb_look()
 				hud.ToggleHelp()
 			KEY_Q:
-				if not rig.IsEye():
+				if not rig.IsEye() and not rig.IsPlan() and not hud.IsModalOpen():
 					rig.Rotate(-1)
 			KEY_E:
-				if not rig.IsEye():
+				if not rig.IsEye() and not rig.IsPlan() and not hud.IsModalOpen():
 					rig.Rotate(1)
 			KEY_HOME:
 				if rig.IsEye():
-					_exit_eye()
-				rig.Reset()
+					_enter_eye_smart(false)
+				else:
+					if rig.IsPlan():
+						_exit_plan()
+					rig.Reset()
 			_:
-				if not rig.IsEye() and _hotkeys.has(event.keycode):
+				if not hud.IsIntroVisible() and not hud.IsModalOpen() and _hotkeys.has(event.keycode):
 					var entry: Array = _hotkeys[event.keycode]
-					_select_build(String(entry[0]), String(entry[1]))
+					var hk_kind := String(entry[0])
+					var hk_id := String(entry[1])
+					if pending_type == hk_id and pending_kind == hk_kind:
+						_clear_build()
+					else:
+						_select_build(hk_kind, hk_id)
 
 
-## 按下左键：建造 / 拿晶照旧立即执行；鬼和机关则进入「可能拖动」状态。
+## 按下左键：两套视角使用各自顺手的搭建逻辑，其余选择/旋转/拆除完全一致。
+##   第一人称（EYE）：贴身近距单点搭建 + 推类机关自动吸附到鬼脚旁 + 点击任意实体直接切换选中（不误触发拖拽）。
+##   上帝俯视（BUILD）：支持拖铺连续传送带、按住拖拽整机挪位微调干涉、按住鬼晶直拖入槽。
 func _on_primary_press(screen_pos: Vector2) -> void:
+	if rig.IsEye():
+		_on_eye_primary_press(screen_pos)
+		return
 	var cell := _cell_under_screen(screen_pos)
 	if cell == INVALID_CELL or not sim.grid.InField(cell):
 		return
 	if sim.held_crystal >= 0 or pending_kind != "":
+		_click_at(cell)
+		if pending_kind == Sim.KIND_BELT:
+			_belt_drag_last = cell
+		return
+	var entry := sim.CellEntity(cell)
+	if entry.is_empty():
+		_clear_selection()
+		return
+	var kind := String(entry.get("kind", ""))
+	if kind == Sim.KIND_CRYSTAL:
+		if bool(sim.PickCrystal(cell).get("ok", false)):
+			_crystal_drag_from = cell
+			return
+		_click_at(cell)
+		return
+	if kind == Sim.KIND_GHOST or kind == Sim.KIND_MECH or kind == Sim.KIND_BELT or kind == Sim.KIND_SWAPPER:
+		_drag_from = cell
+		_drag_press_pos = screen_pos
+		_drag_active = false
+	else:
+		_click_at(cell)
+
+
+## 第一人称专属左键交互：近距吸附搭建 + 单击直接切换选中实体（零误拖拽）。
+func _on_eye_primary_press(screen_pos: Vector2) -> void:
+	if pending_kind != "":
+		var build_cell := _resolve_eye_build_cell(screen_pos)
+		if build_cell == INVALID_CELL or not sim.grid.InField(build_cell):
+			return
+		if build_cell != _manual_facing_cell:
+			_apply_smart_facing(pending_kind, pending_type, build_cell)
+		_click_at(build_cell)
+		return
+	var cell := _cell_under_screen(screen_pos)
+	if cell == INVALID_CELL or not sim.grid.InField(cell):
+		if sim.held_crystal < 0:
+			_clear_selection()
+		return
+	if sim.held_crystal >= 0:
 		_click_at(cell)
 		return
 	var entry := sim.CellEntity(cell)
@@ -193,21 +363,16 @@ func _on_primary_press(screen_pos: Vector2) -> void:
 		return
 	var kind := String(entry.get("kind", ""))
 	if kind == Sim.KIND_CRYSTAL:
-		# 按下就拿起来：可以就地松开（继续拿着），也可以直接拖到目标格松手。
-		if bool(sim.PickCrystal(cell).get("ok", false)):
-			_crystal_drag_from = cell
-			return
-		_click_at(cell)
+		_report(sim.PickCrystal(cell), "拿不起来")
 		return
-	if kind == Sim.KIND_GHOST or kind == Sim.KIND_MECH or kind == Sim.KIND_BELT or kind == Sim.KIND_SWAPPER:
-		_drag_from = cell
-	else:
-		_click_at(cell)
+	_select_cell(cell)
 
 
-## 松开左键：拖到别的格子 = 挪位；原地松开 = 原来那次点击。
+## 松开左键：俯视下拖过阈值且跨格 = 挪位；未达到拖动阈值一律视为点击切换选中。
 func _on_primary_release(screen_pos: Vector2) -> void:
-	# 鬼晶：原地松手 = 继续拿着；拖到别的格松手 = 放下 / 插进机关
+	if _belt_drag_last != INVALID_CELL:
+		_belt_drag_last = INVALID_CELL
+		return
 	if _crystal_drag_from != INVALID_CELL:
 		var from_c := _crystal_drag_from
 		_crystal_drag_from = INVALID_CELL
@@ -220,9 +385,12 @@ func _on_primary_release(screen_pos: Vector2) -> void:
 	if _drag_from == INVALID_CELL:
 		return
 	var from := _drag_from
+	var was_drag := _drag_active or screen_pos.distance_to(_drag_press_pos) >= DRAG_THRESHOLD_PX
 	_drag_from = INVALID_CELL
+	_drag_active = false
+	world.SetDragPreview(INVALID_CELL, INVALID_CELL, false)
 	var cell := _cell_under_screen(screen_pos)
-	if cell == INVALID_CELL or cell == from:
+	if not was_drag or cell == INVALID_CELL or cell == from:
 		_click_at(from)
 		return
 	var result := sim.MoveEntity(from, cell)
@@ -240,9 +408,21 @@ func _click_at(cell: Vector2i) -> void:
 		var entry := sim.CellEntity(cell)
 		var kind_held := String(entry.get("kind", ""))
 		if entry.is_empty() or kind_held == Sim.KIND_BELT:
-			_report(sim.DropHeld(cell), "这里放不下")
+			var dr := sim.DropHeld(cell)
+			if bool(dr.get("ok", false)):
+				sfx.Play("drop", -9.0)
+			else:
+				_report(dr, "这里放不下")
 		elif kind_held == Sim.KIND_MECH:
-			_report(sim.InsertHeld(cell), "插不进去")
+			var m: SimMechanism = sim.mechanisms.get(int(entry.get("id", -1)))
+			if m != null and m.crystal_id >= 0:
+				var sr := sim.SwapHeld(cell)
+				if bool(sr.get("ok", false)):
+					hud.ShowToast("换晶完成 · 旧晶已拿到手上")
+				else:
+					_report(sr, "换不进去")
+			else:
+				_report(sim.InsertHeld(cell), "插不进去")
 		else:
 			hud.ShowToast("鬼晶只能放在空地、传送带或机关插槽")
 		return
@@ -251,6 +431,8 @@ func _click_at(cell: Vector2i) -> void:
 		var result := sim.Build(pending_kind, pending_type, cell, pending_facing)
 		if bool(result.get("ok", false)):
 			hud.ShowToast("造好了")
+			if pending_kind == Sim.KIND_GHOST and _codex != null:
+				_codex.ObserveGhost(pending_type)
 		else:
 			hud.ShowToast(_reason(String(result.get("reason", ""))))
 		return
@@ -265,13 +447,18 @@ func _click_at(cell: Vector2i) -> void:
 	_select_cell(cell)
 
 
-## 选中某个格子上的实体：世界里打选中环，HUD 显示数值与拆除/取出。
+## 选中某个格子上的实体：世界里打选中环，HUD 显示数值与拆除/取出；若是未知鬼则推进阶段 1 初析。
 func _select_cell(cell: Vector2i) -> void:
-	if sim.CellEntity(cell).is_empty():
+	var entry := sim.CellEntity(cell)
+	if entry.is_empty():
 		_clear_selection()
 		return
 	_selected_cell = cell
 	world.SetSelection(cell)
+	if String(entry.get("kind", "")) == Sim.KIND_GHOST and _codex != null:
+		var g: SimGhost = sim.ghosts.get(int(entry.get("id", -1)))
+		if g != null:
+			_codex.ObserveGhost(g.type_id)
 	hud.ShowInspector(cell)
 
 
@@ -281,7 +468,7 @@ func _clear_selection() -> void:
 	hud.HideInspector()
 
 
-## 拆除选中的东西（全额退款）。拆传送带时带面上的晶会落到地上。
+## 拆除选中的东西（返还 70%，30% 记拆解损耗）。拆传送带时带面上的晶会落到地上。
 func _remove_selected() -> void:
 	if _selected_cell.x < 0:
 		hud.ShowToast("先左键选中一样东西，再按 Delete")
@@ -296,7 +483,8 @@ func _remove_selected() -> void:
 	var cost := _entity_cost(kind, id)
 	var result := sim.RemoveAt(_selected_cell)
 	if bool(result.get("ok", false)):
-		hud.ShowToast("拆了「%s」· 退回 %d" % [name, cost])
+		var refund := int(result.get("refund", 0))
+		hud.ShowToast("拆了「%s」· 返还 %d / %d" % [name, refund, cost])
 		_clear_selection()
 	else:
 		hud.ShowToast(_reason(String(result.get("reason", ""))))
@@ -389,7 +577,62 @@ func _on_structure_moved(_kind: String, _id: int, from_cell: Vector2i, to_cell: 
 		hud.ShowInspector(to_cell)
 
 
-## 把手里那颗晶放到 cell：空地/带子 → 放下，机关 → 插槽。
+func _on_structure_rotated(_kind: String, _id: int, cell: Vector2i, _facing: int) -> void:
+	if _selected_cell == cell:
+		hud.ShowInspector(cell)
+
+
+## 选中状态下原地免费旋转（鬼 / 机关 / 带子 / 装卸臂）。
+func _rotate_selected() -> void:
+	if _selected_cell.x < 0:
+		return
+	var r := sim.RotateEntity(_selected_cell, 1)
+	if bool(r.get("ok", false)):
+		hud.ShowToast("已旋转朝向")
+	else:
+		hud.ShowToast(_reason(String(r.get("reason", ""))))
+
+
+func _on_hud_rotate(cell: Vector2i) -> void:
+	_selected_cell = cell
+	_rotate_selected()
+
+
+## 按住左键拖铺传送带：自动把上一格转向拖入的新格，再在新格建带子。
+func _continue_belt_drag(screen_pos: Vector2) -> void:
+	if pending_kind != Sim.KIND_BELT or _belt_drag_last == INVALID_CELL:
+		return
+	var cell := _cell_under_screen(screen_pos)
+	if cell == INVALID_CELL or cell == _belt_drag_last or not sim.grid.InField(cell):
+		return
+	var delta := cell - _belt_drag_last
+	if absi(delta.x) + absi(delta.y) != 1:
+		return
+	var f := _delta_to_facing(delta)
+	pending_facing = f
+	# 把上一格刚铺的带子转到当前拖动方向，实现平滑拐弯
+	var prev_e := sim.CellEntity(_belt_drag_last)
+	if String(prev_e.get("kind", "")) == Sim.KIND_BELT:
+		var pb: SimBelt = sim.belts.get(int(prev_e.get("id", -1)))
+		if pb != null and pb.facing != f:
+			sim.RotateEntity(_belt_drag_last, posmod(f - pb.facing, 4))
+	if not sim.cells.has(cell):
+		var br := sim.Build(pending_kind, pending_type, cell, f)
+		if bool(br.get("ok", false)):
+			_belt_drag_last = cell
+
+
+func _delta_to_facing(delta: Vector2i) -> int:
+	if delta.x > 0:
+		return 0
+	if delta.y > 0:
+		return 1
+	if delta.x < 0:
+		return 2
+	return 3
+
+
+## 把手里那颗晶放到 cell：空地/带子 → 放下，空槽机关 → 插槽，满槽机关 → 一键互换。
 func _place_held(cell: Vector2i) -> bool:
 	if cell == INVALID_CELL:
 		return false
@@ -398,8 +641,16 @@ func _place_held(cell: Vector2i) -> bool:
 	var r: Dictionary
 	if entry.is_empty() or k == Sim.KIND_BELT:
 		r = sim.DropHeld(cell)
+		if bool(r.get("ok", false)):
+			sfx.Play("drop", -9.0)
 	elif k == Sim.KIND_MECH:
-		r = sim.InsertHeld(cell)
+		var m: SimMechanism = sim.mechanisms.get(int(entry.get("id", -1)))
+		if m != null and m.crystal_id >= 0:
+			r = sim.SwapHeld(cell)
+			if bool(r.get("ok", false)):
+				hud.ShowToast("换晶完成 · 旧晶已拿到手上")
+		else:
+			r = sim.InsertHeld(cell)
 	else:
 		hud.ShowToast("鬼晶只能放在空地、传送带或机关插槽")
 		return false
@@ -458,23 +709,91 @@ func _toggle_eye() -> void:
 	if rig.IsEye():
 		_exit_eye()
 	else:
-		_enter_eye()
+		_enter_eye_smart(true)
 
 
 func _enter_eye() -> void:
-	_clear_selection()
-	rig.ToggleMode()
+	_enter_eye_smart(true)
+
+
+func _enter_eye_smart(show_toast: bool = true) -> void:
+	if rig.IsPlan():
+		hud.SetPlanMode(false)
+	var focus_pt := _best_eye_target()
+	if focus_pt.is_finite():
+		rig.FocusEyeOn(focus_pt, 4.0, 1.55)
+	else:
+		rig.ToggleMode()
 	hud.SetEyeMode(true)
-	world.SetCursor(INVALID_CELL, 0, false, false)
-	world.SetHeldPreview(INVALID_CELL, false)
-	hud.ShowToast("幽灵视角 · Tab 返回 · WASD 移动 · 右键拖动观察 · Q/E 升降")
+	if show_toast:
+		hud.ShowToast("第一人称观察 · WASD 移 · Space/Shift 升降 · 右键环视 · Tab 切俯视")
+
+
+func _best_eye_target() -> Vector2:
+	if _selected_cell.x >= 0 and sim.grid.InField(_selected_cell):
+		return sim.grid.CellToWorld(_selected_cell)
+	var featured: Array = sim.level.get("featured_ghosts", [])
+	for gid in sim.ghosts:
+		var g: SimGhost = sim.ghosts[gid]
+		if featured.has(g.type_id) and (_codex == null or not _codex.IsGhostDiscovered(g.type_id)):
+			return g.base
+	for gid in sim.ghosts:
+		var g2: SimGhost = sim.ghosts[gid]
+		if featured.has(g2.type_id):
+			return g2.base
+	for gid in sim.ghosts:
+		return (sim.ghosts[gid] as SimGhost).base
+	return Vector2.ZERO
+
+
+func _end_rmb_look() -> void:
+	var was_dragging := _rmb_dragging
+	_rmb_down = false
+	_rmb_dragging = false
+	_rmb_drag_dist = 0.0
+	if was_dragging:
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		if DisplayServer.get_name() != "headless":
+			Input.warp_mouse(_rmb_press_pos)
 
 
 func _exit_eye() -> void:
+	_end_rmb_look()
 	if not rig.IsEye():
 		return
 	rig.ExitEye()
 	hud.SetEyeMode(false)
+	world.SetObserveCell(INVALID_CELL)
+	hud.ShowToast("俯视布局视角 · 拖拽连铺/挪位 · Q/E 旋转 · Tab 回第一人称")
+
+
+## 平视全景：一屏看全整张地图，主角用 WASD 自由走；建造与拆除仍然可用。
+func _toggle_plan() -> void:
+	if hud.IsIntroVisible():
+		return
+	if rig.IsPlan():
+		_exit_plan()
+	else:
+		_enter_plan()
+
+
+func _enter_plan() -> void:
+	_clear_selection()
+	if rig.IsEye():
+		# 不要先 ExitEye：EnterPlan 需要看到 EYE 状态才能把主角种在当前幽灵位置。
+		hud.SetEyeMode(false)
+	rig.EnterPlan()
+	hud.SetPlanMode(true)
+	world.SetAvatar(rig.plan_pos, true, rig.plan_facing)
+	hud.ShowToast("平视全景 · WASD 走位 · 可走出领地 · G/Esc 返回")
+
+
+func _exit_plan() -> void:
+	if not rig.IsPlan():
+		return
+	rig.ExitPlan()
+	hud.SetPlanMode(false)
+	world.SetAvatar(Vector3.ZERO, false)
 	hud.ShowToast("回到上帝视角")
 
 
@@ -482,6 +801,9 @@ func _select_build(kind: String, type_id: String) -> void:
 	pending_kind = kind
 	pending_type = type_id
 	pending_facing = 0
+	_manual_facing_cell = INVALID_CELL
+	if hover_cell != INVALID_CELL:
+		_apply_smart_facing(kind, type_id, hover_cell)
 	hud.SetSelected(type_id)
 
 
@@ -503,6 +825,7 @@ func _setup_hotkeys() -> void:
 func _clear_build() -> void:
 	pending_kind = ""
 	pending_type = ""
+	_manual_facing_cell = INVALID_CELL
 	hud.SetSelected("")
 
 
@@ -514,33 +837,314 @@ func _toggle_pause() -> void:
 	sim.SetPaused(not sim.paused)
 
 
+func _toggle_speed() -> void:
+	_speed_mult = 2.0 if _speed_mult < 1.5 else 1.0
+	hud.SetSpeedMult(_speed_mult)
+	sfx.Play("ui_click", -8.0)
+	hud.ShowToast("模拟速度：%.0f×" % _speed_mult)
+
+
+func _skip_prep() -> void:
+	var was_lab := sim.IsLabPrep()
+	var r := sim.SkipPrep()
+	if bool(r.get("ok", false)):
+		sfx.Play("skip_prep", -6.0)
+		hud.ShowToast("试机结束 · 正式开波守夜！" if was_lab else "提前开波！")
+
+
+func _toggle_prep_hold() -> void:
+	if sim.waves.state != SimWaves.PREP or sim.run_state != Sim.PLAYING:
+		return
+	sim.SetPrepHold(not sim.prep_hold)
+	sfx.Play("ui_click", -8.0)
+	hud.ShowToast("已锁定准备倒计时（物理实时运转，安心调机）" if sim.prep_hold else "已恢复波次倒计时")
+
+
+func _refill_lab_crystals() -> void:
+	var r := sim.RefillLabCrystals()
+	if bool(r.get("ok", false)):
+		sfx.Play("pickup", -7.0)
+		hud.ShowToast("试机鬼晶已补满，继续放心实验！")
+	else:
+		hud.ShowToast("仅第一波前的试机阶段可免费补电")
+
+
+func _enter_endless() -> void:
+	var r := sim.EnterEndless()
+	if bool(r.get("ok", false)):
+		hud.HideOverlay()
+		sfx.Play("wave", -4.0)
+
+
+func _return_to_title() -> void:
+	if rig.IsPlan():
+		_exit_plan()
+	elif rig.IsEye():
+		_exit_eye()
+	_clear_build()
+	_clear_selection()
+	sim.SetPaused(true)
+	hud.HideOverlay()
+	hud.SyncMeta(_meta)
+	hud.ShowIntro()
+
+
 # ---------------------------------------------------------------------------
 # 悬停 / 拾取
 # ---------------------------------------------------------------------------
 
 func _update_hover() -> void:
-	var cell := _cell_under_mouse()
-	if cell != hover_cell:
+	var cell := _resolve_eye_build_cell(get_viewport().get_mouse_position()) if (rig.IsEye() and pending_kind != "" and _dev_hover_cell == INVALID_CELL) else _cell_under_mouse()
+	var cell_changed := cell != hover_cell
+	if cell_changed:
 		hover_cell = cell
+		if pending_kind != "" and cell != _manual_facing_cell:
+			_apply_smart_facing(pending_kind, pending_type, cell)
 	var valid := false
 	var show_arrow := false
-	if _drag_from != INVALID_CELL:
+	var preview: Dictionary = {}
+	var cursor_facing := pending_facing
+	if _drag_from != INVALID_CELL and (_drag_active or cell != _drag_from):
 		valid = _can_move_to(cell)
+		var drag_e := sim.CellEntity(_drag_from)
+		if not drag_e.is_empty():
+			var dk := String(drag_e.get("kind", ""))
+			var did := int(drag_e.get("id", -1))
+			var dt_id := _entity_type_id(dk, did)
+			var df := _entity_facing(dk, did)
+			cursor_facing = df
+			show_arrow = true
+			preview = sim.PreviewPlacement(dk, dt_id, cell, df)
+		world.SetDragPreview(_drag_from, cell, valid)
 	elif pending_kind != "":
 		show_arrow = true
 		valid = _can_place(cell)
+		preview = sim.PreviewPlacement(pending_kind, pending_type, cell, pending_facing)
+		world.SetDragPreview(INVALID_CELL, INVALID_CELL, false)
 	elif sim.held_crystal >= 0:
 		valid = _can_drop(cell)
+		world.SetDragPreview(INVALID_CELL, INVALID_CELL, false)
 	else:
 		valid = _cell_valid_for_cursor(cell)
-	world.SetCursor(hover_cell, pending_facing, valid, show_arrow)
+		world.SetDragPreview(INVALID_CELL, INVALID_CELL, false)
+	world.SetCursor(hover_cell, cursor_facing, valid, show_arrow)
+	world.SetPlacementPreview(preview, hover_cell, cursor_facing, valid)
+	if rig.IsEye() and not hud.IsIntroVisible() and not hud.IsModalOpen():
+		world.SetObserveCell(hover_cell if pending_kind == "" else INVALID_CELL)
+		hud.SetGazeTarget(hover_cell, false, pending_kind != "")
+	else:
+		world.SetObserveCell(INVALID_CELL)
+		hud.SetGazeTarget(INVALID_CELL, false, true)
 	if sim.held_crystal >= 0:
 		world.SetHeldPreview(hover_cell, valid)
 	else:
 		world.SetHeldPreview(INVALID_CELL, false)
+	_update_probe_hud(cell, preview)
+	_update_custom_cursor(cell)
+
+
+## 根据当前操作语境切换程序化自定义光标（绝不用系统默认白箭头）。
+func _update_custom_cursor(cell: Vector2i) -> void:
+	if hud.IsIntroVisible() or hud.IsModalOpen():
+		CursorFactory.Apply(CursorFactory.Kind.NORMAL)
+	elif sim.held_crystal >= 0:
+		CursorFactory.Apply(CursorFactory.Kind.CRYSTAL)
+	elif pending_kind != "":
+		CursorFactory.Apply(CursorFactory.Kind.BUILD)
+	elif cell != INVALID_CELL and not sim.CellEntity(cell).is_empty():
+		CursorFactory.Apply(CursorFactory.Kind.INSPECT)
+	else:
+		CursorFactory.Apply(CursorFactory.Kind.NORMAL)
+
+
+## 第一人称近距观察计时：凝视某类未知鬼 0.55 秒自动完成阶段 1 初析，立即点亮底部卡片线索。
+func _tick_gaze_observe(dt: float) -> void:
+	if _codex == null or not rig.IsEye() or pending_kind != "" or hud.IsIntroVisible() or hud.IsModalOpen():
+		_gaze_observe_tid = ""
+		_gaze_observe_t = 0.0
+		return
+	var entry := sim.CellEntity(hover_cell) if hover_cell.x >= 0 else {}
+	if String(entry.get("kind", "")) != Sim.KIND_GHOST:
+		_gaze_observe_tid = ""
+		_gaze_observe_t = 0.0
+		return
+	var g: SimGhost = sim.ghosts.get(int(entry.get("id", -1)))
+	if g == null or _codex.GhostIntelStage(g.type_id) >= 1:
+		_gaze_observe_tid = ""
+		_gaze_observe_t = 0.0
+		return
+	if g.type_id != _gaze_observe_tid:
+		_gaze_observe_tid = g.type_id
+		_gaze_observe_t = 0.0
+	_gaze_observe_t += dt
+	if _gaze_observe_t >= 0.55:
+		_codex.ObserveGhost(g.type_id)
+		_gaze_observe_tid = ""
+		_gaze_observe_t = 0.0
+
+
+## 第一人称专属搭建落点解析：
+## 拿着顶推类机关直接指向场上的鬼时，自动吸附到该鬼脚边最合适且空着的邻格，一键贴脸搭机！
+func _resolve_eye_build_cell(screen_pos: Vector2) -> Vector2i:
+	if rig == null or rig.camera == null:
+		return INVALID_CELL
+	var origin := rig.camera.project_ray_origin(screen_pos)
+	var dir := rig.camera.project_ray_normal(screen_pos)
+	if pending_kind == Sim.KIND_MECH:
+		var mdef := GameData.Mechanism(pending_type)
+		var eff := String(mdef.get("effect", "push"))
+		if eff == "push" or eff == "crank":
+			var hit_entity := _raycast_entity_cell(origin, dir)
+			if hit_entity != INVALID_CELL and String(sim.CellEntity(hit_entity).get("kind", "")) == Sim.KIND_GHOST:
+				var snapped := _snap_mech_beside_ghost(hit_entity, pending_type)
+				if snapped != INVALID_CELL:
+					return snapped
+	if absf(dir.y) < 0.0001:
+		return INVALID_CELL
+	var t := -origin.y / dir.y
+	if t <= 0.0 or t > 22.0:
+		return INVALID_CELL
+	var hit := origin + dir * t
+	return sim.grid.WorldToCell(Vector2(hit.x, hit.z))
+
+
+## 寻找紧贴目标鬼且能形成有效受力（good=true）的最近空格，供第一人称自动吸附。
+func _snap_mech_beside_ghost(ghost_cell: Vector2i, mech_type: String) -> Vector2i:
+	var best_cell := INVALID_CELL
+	var best_dist := 999.0
+	var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(0, -1)]
+	var eye2 := Vector2(rig.eye_pos.x, rig.eye_pos.z)
+	for d in dirs:
+		var cand := ghost_cell + d
+		if not _can_place(cand):
+			continue
+		for f in 4:
+			var pv := sim.PreviewPlacement(Sim.KIND_MECH, mech_type, cand, f)
+			var good_hit := false
+			for t in pv.get("targets", []):
+				if bool(t.get("good", false)):
+					good_hit = true
+					break
+			if good_hit:
+				var dist := sim.grid.CellToWorld(cand).distance_to(eye2)
+				if dist < best_dist:
+					best_dist = dist
+					best_cell = cand
+				break
+	return best_cell
+
+
+## 智能朝向：悬停放机关 / 锤鬼 / 撑鬼时自动朝向邻鬼的最佳受力点，玩家仍可按 R 手动覆盖。
+func _apply_smart_facing(kind: String, type_id: String, cell: Vector2i) -> void:
+	if cell == INVALID_CELL or not sim.grid.InField(cell):
+		return
+	if kind == Sim.KIND_MECH:
+		var def := GameData.Mechanism(type_id)
+		var eff := String(def.get("effect", "push"))
+		if eff != "push" and eff != "crank":
+			return
+		# 优先选能命中「good=true」目标（顶脚 / 推倒锤鬼）的朝向
+		for offset in 4:
+			var f := posmod(pending_facing + offset, 4)
+			var pv := sim.PreviewPlacement(kind, type_id, cell, f)
+			for t in pv.get("targets", []):
+				if bool(t.get("good", false)):
+					pending_facing = f
+					return
+	elif kind == Sim.KIND_GHOST:
+		var gdef := GameData.Ghost(type_id)
+		var gkind := String(gdef.get("kind", "tilt"))
+		if gkind == SimGhost.KIND_TOPPLE:
+			# 锤鬼优先朝向相邻的摆锤或任意鬼
+			var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(0, -1)]
+			for f in 4:
+				var e := sim.CellEntity(cell + dirs[f])
+				if String(e.get("kind", "")) == Sim.KIND_GHOST:
+					var tg: SimGhost = sim.ghosts.get(int(e.get("id", -1)))
+					if tg != null and tg.IsOscillate():
+						pending_facing = f
+						return
+			for f in 4:
+				if String(sim.CellEntity(cell + dirs[f]).get("kind", "")) == Sim.KIND_GHOST:
+					pending_facing = f
+					return
+		elif gkind == SimGhost.KIND_TILT or gkind == SimGhost.KIND_MULTI or gkind == SimGhost.KIND_BRACE:
+			# 若旁边已有面对此格的机关，自动把翘脚朝向那台机关方便顶住
+			var dirs2: Array[Vector2i] = [Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(0, -1)]
+			for f in 4:
+				var ne := sim.CellEntity(cell + dirs2[f])
+				if String(ne.get("kind", "")) == Sim.KIND_MECH:
+					var nm: SimMechanism = sim.mechanisms.get(int(ne.get("id", -1)))
+					if nm != null and not nm.ModifiesGhosts() and nm.facing == posmod(f + 2, 4):
+						pending_facing = f
+						return
+
+
+func _update_probe_hud(cell: Vector2i, preview: Dictionary) -> void:
+	if cell == INVALID_CELL or not sim.grid.InField(cell) or hud.IsIntroVisible() or hud.IsModalOpen():
+		hud.SetProbeText("")
+		return
+	if not preview.is_empty() and bool(preview.get("valid", false)):
+		var summary := String(preview.get("summary", ""))
+		if not summary.is_empty():
+			var col := Palette.ACCENT
+			var interf := String(preview.get("interference", ""))
+			if interf == "clear":
+				col = Palette.WARN
+			elif interf == "cancel":
+				col = Palette.DANGER
+			hud.SetProbeText("放置预览 · " + summary, col)
+			return
+	var probe := sim.ProbeCell(cell)
+	if not bool(probe.get("valid", false)):
+		hud.SetProbeText("")
+		return
+	var env := float(probe.get("envelope", 0.0))
+	var zone := String(probe.get("zone", "safe"))
+	var zlabel := "安全区"
+	var zcol := Palette.MUTED
+	if zone == "clear":
+		zlabel = "清场线以上（瞬杀）"
+		zcol = Palette.WARN
+	elif zone == "damage":
+		zlabel = "伤害区"
+		zcol = Palette.ACCENT
+	var outlaw_note := " · 越界区（造物会引魅）" if bool(probe.get("outlaw", false)) else ""
+	if env > 0.01 or bool(probe.get("outlaw", false)):
+		hud.SetProbeText("格 (%d,%d) · 场强 %.2f · %s%s" % [cell.x, cell.y, env, zlabel, outlaw_note], zcol)
+	else:
+		hud.SetProbeText("")
+
+
+func _entity_type_id(kind: String, id: int) -> String:
+	match kind:
+		Sim.KIND_GHOST:
+			return sim.ghosts[id].type_id if sim.ghosts.has(id) else ""
+		Sim.KIND_MECH:
+			return sim.mechanisms[id].type_id if sim.mechanisms.has(id) else ""
+		Sim.KIND_BELT:
+			return sim.belts[id].type_id if sim.belts.has(id) else ""
+		Sim.KIND_SWAPPER:
+			return sim.swappers[id].type_id if sim.swappers.has(id) else ""
+	return ""
+
+
+func _entity_facing(kind: String, id: int) -> int:
+	match kind:
+		Sim.KIND_GHOST:
+			return sim.ghosts[id].facing if sim.ghosts.has(id) else 0
+		Sim.KIND_MECH:
+			return sim.mechanisms[id].facing if sim.mechanisms.has(id) else 0
+		Sim.KIND_BELT:
+			return sim.belts[id].facing if sim.belts.has(id) else 0
+		Sim.KIND_SWAPPER:
+			return sim.swappers[id].facing if sim.swappers.has(id) else 0
+	return 0
 
 
 func _cell_under_mouse() -> Vector2i:
+	if _dev_hover_cell != INVALID_CELL:
+		return _dev_hover_cell
 	return _cell_under_screen(get_viewport().get_mouse_position())
 
 
@@ -549,13 +1153,74 @@ func _cell_under_screen(screen_pos: Vector2) -> Vector2i:
 		return INVALID_CELL
 	var origin := rig.camera.project_ray_origin(screen_pos)
 	var dir := rig.camera.project_ray_normal(screen_pos)
+	# 第一人称平视时，鬼的身体竖立在地面上方；非建造态优先用 3D 包围球命中最近实体，
+	# 这样准星对准鬼的头/身或机关时直接选中它，不会穿过去点到后面的地板格！
+	if rig.IsEye() and pending_kind == "" and _drag_from == INVALID_CELL:
+		var hit_cell := _raycast_entity_cell(origin, dir)
+		if hit_cell != INVALID_CELL:
+			return hit_cell
 	if absf(dir.y) < 0.0001:
 		return INVALID_CELL
 	var t := -origin.y / dir.y
-	if t <= 0.0:
+	if t <= 0.0 or t > 48.0:
 		return INVALID_CELL
 	var hit := origin + dir * t
 	return sim.grid.WorldToCell(Vector2(hit.x, hit.z))
+
+
+## 第一人称 3D 射线实体拾取：对场上所有鬼 / 机关 / 鬼晶 / 搬运装置 / 传送带做包围球最近命中检测。
+func _raycast_entity_cell(origin: Vector3, dir: Vector3) -> Vector2i:
+	var best_t := 24.0
+	var best_cell := INVALID_CELL
+	for gid in sim.ghosts:
+		var g: SimGhost = sim.ghosts[gid]
+		var t := _ray_sphere(origin, dir, Vector3(g.base.x, 0.62, g.base.y), 0.54)
+		if t > 0.0 and t < best_t:
+			best_t = t
+			best_cell = g.cell
+	for mid in sim.mechanisms:
+		var m: SimMechanism = sim.mechanisms[mid]
+		var t2 := _ray_sphere(origin, dir, Vector3(m.base.x, 0.32, m.base.y), 0.48)
+		if t2 > 0.0 and t2 < best_t:
+			best_t = t2
+			best_cell = m.cell
+	for cid in sim.crystals:
+		var c: SimCrystal = sim.crystals[cid]
+		if not c.IsOnGround():
+			continue
+		var cw := sim.grid.CellToWorld(c.cell)
+		var t3 := _ray_sphere(origin, dir, Vector3(cw.x, 0.36, cw.y), 0.34)
+		if t3 > 0.0 and t3 < best_t:
+			best_t = t3
+			best_cell = c.cell
+	for sid in sim.swappers:
+		var s: SimSwapper = sim.swappers[sid]
+		var t4 := _ray_sphere(origin, dir, Vector3(s.base.x, 0.36, s.base.y), 0.46)
+		if t4 > 0.0 and t4 < best_t:
+			best_t = t4
+			best_cell = s.cell
+	for bid in sim.belts:
+		var b: SimBelt = sim.belts[bid]
+		var t5 := _ray_sphere(origin, dir, Vector3(b.base.x, 0.14, b.base.y), 0.46)
+		if t5 > 0.0 and t5 < best_t:
+			best_t = t5
+			best_cell = b.cell
+	return best_cell
+
+
+static func _ray_sphere(origin: Vector3, dir: Vector3, center: Vector3, radius: float) -> float:
+	var oc := origin - center
+	var b := oc.dot(dir)
+	var c := oc.dot(oc) - radius * radius
+	var disc := b * b - c
+	if disc < 0.0:
+		return -1.0
+	var s := sqrt(disc)
+	var t := -b - s
+	if t > 0.05:
+		return t
+	var t2 := -b + s
+	return t2 if t2 > 0.05 else -1.0
 
 
 func _can_place(cell: Vector2i) -> bool:
@@ -591,7 +1256,7 @@ func _cell_valid_for_cursor(cell: Vector2i) -> bool:
 	if entry.is_empty():
 		return true
 	var kind := String(entry.get("kind", ""))
-	return kind == Sim.KIND_CRYSTAL or kind == Sim.KIND_MECH or kind == Sim.KIND_BELT or kind == Sim.KIND_SWAPPER
+	return kind == Sim.KIND_GHOST or kind == Sim.KIND_CRYSTAL or kind == Sim.KIND_MECH or kind == Sim.KIND_BELT or kind == Sim.KIND_SWAPPER
 
 
 func _report(result: Dictionary, fallback: String) -> void:
@@ -630,6 +1295,14 @@ func _reason(code: String) -> String:
 			return "这一局已经结束了"
 		"cannot_move":
 			return "这个不能整体挪位"
+		"cannot_rotate":
+			return "这个不能旋转"
+		"not_prep":
+			return "交战中不能跳过准备"
+		"no_room":
+			return "拆开后没地方放带面上的鬼晶，先腾一格"
+		"charged_crystal":
+			return "这颗鬼晶还有电：先插进机关用掉，或拿起来挪走"
 	return "做不到"
 
 
@@ -645,8 +1318,17 @@ func _connect_hud() -> void:
 			_select_build(kind, type_id)
 	)
 	hud.PauseRequested.connect(_toggle_pause)
+	hud.SpeedToggleRequested.connect(_toggle_speed)
+	hud.SkipPrepRequested.connect(_skip_prep)
+	hud.PrepHoldToggled.connect(_toggle_prep_hold)
+	hud.LabRefillRequested.connect(_refill_lab_crystals)
+	hud.EndlessRequested.connect(_enter_endless)
 	hud.RestoreRequested.connect(_request_restore)
-	hud.RestartRequested.connect(func(): get_tree().reload_current_scene())
+	hud.RestartRequested.connect(func():
+		GameSession.autostart = true
+		get_tree().reload_current_scene()
+	)
+	hud.TitleRequested.connect(_return_to_title)
 	hud.NextLevelRequested.connect(_on_next_level)
 	hud.VariantRestartRequested.connect(_on_variant_restart)
 	hud.FirstNightRequested.connect(_on_first_night)
@@ -654,29 +1336,122 @@ func _connect_hud() -> void:
 	hud.TutorialReplayRequested.connect(_start_tutorial)
 	hud.IntroDismissed.connect(_on_intro_dismissed)
 	hud.LevelRequested.connect(_on_level_requested)
+	hud.ModifierSelected.connect(_on_modifier_selected)
 	hud.RemoveRequested.connect(_on_hud_remove)
+	hud.RotateRequested.connect(_on_hud_rotate)
 	hud.EjectRequested.connect(_on_hud_eject)
 	hud.BeltPickRequested.connect(_on_hud_belt_pick)
 	hud.EyeModeRequested.connect(_toggle_eye)
+	hud.PlanModeRequested.connect(_toggle_plan)
+	hud.VolumeChanged.connect(_on_volume_changed)
+	hud.MuteToggled.connect(_on_mute_toggled)
+	hud.ShakeToggled.connect(_on_shake_toggled)
+
+
+func _apply_saved_settings() -> void:
+	var settings: Dictionary = _meta.get("settings", {})
+	var vol := float(settings.get("volume", 0.8))
+	var muted := bool(settings.get("muted", false))
+	_shake_enabled = bool(settings.get("shake", true))
+	sfx.SetVolume(vol)
+	sfx.SetMuted(muted)
+	hud.SyncMeta(_meta)
+
+
+func _on_volume_changed(linear: float) -> void:
+	sfx.SetVolume(linear)
+	var settings: Dictionary = _meta.get("settings", {})
+	settings["volume"] = linear
+	_meta["settings"] = settings
+	_save.SaveMeta(_meta)
+
+
+func _on_mute_toggled(muted: bool) -> void:
+	sfx.SetMuted(muted)
+	var settings: Dictionary = _meta.get("settings", {})
+	settings["muted"] = muted
+	_meta["settings"] = settings
+	_save.SaveMeta(_meta)
+
+
+func _on_shake_toggled(enabled: bool) -> void:
+	_shake_enabled = enabled
+	var settings: Dictionary = _meta.get("settings", {})
+	settings["shake"] = enabled
+	_meta["settings"] = settings
+	_save.SaveMeta(_meta)
+
+
+func _on_modifier_selected(mod_id: String) -> void:
+	GameSession.modifier_id = mod_id
+	sfx.Play("ui_click", -8.0)
+
+
+func _on_discovery_unlocked(_id: String, title: String) -> void:
+	_meta["discoveries"] = _codex.ExportList()
+	_save.SaveMeta(_meta)
+	hud.SyncMeta(_meta)
+	sfx.Play("discover", -4.0)
+	hud.ShowToast("✦ 工场手记收录新规律：%s（按 J 查看）" % title)
+
+
+func _on_ghost_discovered(type_id: String, ghost_name: String, summary: String) -> void:
+	_meta["discovered_ghosts"] = _codex.ExportGhostList()
+	_meta["ghost_intel"] = _codex.ExportGhostIntel()
+	_save.SaveMeta(_meta)
+	hud.SyncMeta(_meta)
+	sfx.Play("discover", -3.0)
+	for gid in sim.ghosts:
+		var g: SimGhost = sim.ghosts[gid]
+		if g.type_id == type_id:
+			world.PlayDiscoveryBurst(g.base)
+			break
+	hud.PlayDiscoveryBanner(ghost_name, summary)
+
+
+func _on_ghost_intel_advanced(type_id: String, stage: int, note: String) -> void:
+	_meta["ghost_intel"] = _codex.ExportGhostIntel()
+	_save.SaveMeta(_meta)
+	if stage == 1:
+		var gname := GameData.DisplayName(type_id)
+		sfx.Play("ui_click", -7.0)
+		hud.ShowToast("✦ 卡片更新 · 初析「%s」：%s" % [gname, note])
+
+
+func _has_dev_arg() -> bool:
+	for arg in OS.get_cmdline_user_args():
+		if String(arg).begins_with("--dev-"):
+			return true
+	return false
+
+
+func _shake(amount: float) -> void:
+	if _shake_enabled:
+		rig.Shake(amount)
 
 
 func _on_intro_dismissed() -> void:
+	var active_mod := String(sim.level.get("active_modifier", {}).get("id", ""))
+	if active_mod != GameSession.modifier_id:
+		GameSession.autostart = true
+		get_tree().reload_current_scene()
+		return
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	sim.SetPaused(false)
 	if not bool(_meta.get("tutorial_done", false)):
 		_start_tutorial()
 
 
-## 从开始界面直接选一夜：在同一进程里重载场景，并跳过开始界面。
+## 从开始界面直接选一夜：若关卡或夜规有变化则重载场景并跳过开始界面直接开局。
 func _on_level_requested(level_id: String) -> void:
 	if level_id.is_empty():
 		return
-	if level_id == GameSession.current_level:
+	var active_mod := String(sim.level.get("active_modifier", {}).get("id", ""))
+	if level_id == GameSession.current_level and active_mod == GameSession.modifier_id:
 		hud.HideIntro()
 		_on_intro_dismissed()
 		return
 	GameSession.current_level = level_id
-	GameSession.modifier_id = ""
 	GameSession.autostart = true
 	_meta["current_level"] = level_id
 	_save.SaveMeta(_meta)
@@ -766,6 +1541,7 @@ func _on_next_level(level_id: String) -> void:
 		return
 	GameSession.current_level = level_id
 	GameSession.modifier_id = ""
+	GameSession.autostart = true
 	_meta["current_level"] = level_id
 	_save.SaveMeta(_meta)
 	get_tree().reload_current_scene()
@@ -826,9 +1602,12 @@ func _requested_level() -> String:
 		"--dev-tutorial": "01", "--dev-tutorial-flow": "01", "--dev-help": "01",
 		"--dev-resonance": "01", "--dev-shot-variant": "01",
 		"--dev-select": "01", "--dev-held": "01", "--dev-crystal": "01",
+		"--dev-click-card": "01",
 		"--dev-shot2": "02",
-		"--dev-shot3": "03", "--dev-eye": "03", "--dev-gallery": "03",
-		"--dev-link": "03", "--dev-behemoth": "03",
+		"--dev-shot3": "03", "--dev-eye": "03", "--dev-plan": "03",
+		"--dev-gallery": "03", "--dev-link": "03", "--dev-behemoth": "03",
+		"--dev-balance": "03",
+		"--dev-shot4": "04",
 	}
 	for arg in OS.get_cmdline_user_args():
 		if dev_levels.has(arg):
@@ -847,11 +1626,13 @@ func _setup_progress() -> void:
 	sim.events.WaveCleared.connect(_on_wave_cleared_progress)
 	sim.events.RunCleared.connect(_on_run_cleared_progress)
 	sim.events.EnemyKilled.connect(_on_enemy_killed_fx)
-	sim.events.EnemyBreached.connect(func(_id: int, _total: int): rig.Shake(0.10))
-	sim.events.RunFailed.connect(func(_reason: String): rig.Shake(0.30))
-	sim.events.RunCleared.connect(func(): rig.Shake(0.16))
-	sim.events.RunFailed.connect(func(_reason: String): _exit_eye())
-	sim.events.RunCleared.connect(func(): _exit_eye())
+	sim.events.EnemyBreached.connect(func(_id: int, _total: int): _shake(0.10))
+	sim.events.RunFailed.connect(func(_reason: String): _shake(0.30))
+	sim.events.RunCleared.connect(func(): _shake(0.16))
+	sim.events.RunFailed.connect(func(_reason: String): _end_rmb_look())
+	sim.events.RunCleared.connect(func(): _end_rmb_look())
+	sim.events.RunFailed.connect(func(_reason: String): _exit_plan())
+	sim.events.RunCleared.connect(func(): _exit_plan())
 	sim.events.ResonanceBurst.connect(_on_resonance_burst_fx)
 
 
@@ -859,14 +1640,14 @@ func _setup_progress() -> void:
 func _on_enemy_killed_fx(_id: int, _pos: Vector2, by_clear: bool) -> void:
 	if by_clear:
 		_slowmo = maxf(_slowmo, 0.55)
-		rig.Shake(0.20)
+		_shake(0.20)
 	else:
-		rig.Shake(0.035)
+		_shake(0.035)
 
 
 func _on_resonance_burst_fx(_pos: Vector2, _amp: float, _radius: float) -> void:
 	_slowmo = maxf(_slowmo, 0.28)
-	rig.Shake(0.35)
+	_shake(0.35)
 
 
 func _on_wave_cleared_progress(index: int) -> void:
@@ -874,6 +1655,8 @@ func _on_wave_cleared_progress(index: int) -> void:
 		return
 	_counted_waves[index] = true
 	_meta["best_wave"] = maxi(int(_meta.get("best_wave", 0)), index + 1)
+	if sim.IsEndless():
+		_meta["best_endless_wave"] = maxi(int(_meta.get("best_endless_wave", 0)), index + 1)
 	var st: Dictionary = _meta.get("stats", {})
 	st["cleared_waves"] = int(st.get("cleared_waves", 0)) + 1
 	_meta["stats"] = st
@@ -884,7 +1667,34 @@ func _on_run_cleared_progress() -> void:
 	var st: Dictionary = _meta.get("stats", {})
 	st["runs"] = int(st.get("runs", 0)) + 1
 	_meta["stats"] = st
+	var cleared_map: Dictionary = _meta.get("cleared_levels", {})
+	var lid := String(sim.level.get("id", "01"))
+	var prev: Dictionary = cleared_map.get(lid, {}) if cleared_map.get(lid) is Dictionary else {}
+	var mods: Array = prev.get("modifiers", []).duplicate()
+	var mod_id := String(sim.level.get("active_modifier", {}).get("id", ""))
+	if not mod_id.is_empty() and not mods.has(mod_id):
+		mods.append(mod_id)
+	var best_b := mini(int(prev.get("best_breaches", 999)), sim.breaches)
+	var report_tags := NightReport.Tags(sim.stats, sim.breaches)
+	cleared_map[lid] = {
+		"tags": report_tags,
+		"best_breaches": best_b,
+		"modifiers": mods,
+	}
+	_meta["cleared_levels"] = cleared_map
+	# 按难度独立记录通关进度（standard / tight / solo / rush 互不混淆）
+	var by_mod: Dictionary = _meta.get("cleared_by_mod", {}) if _meta.get("cleared_by_mod") is Dictionary else {}
+	var mod_key := "standard" if mod_id.is_empty() else mod_id
+	var bucket: Dictionary = by_mod.get(mod_key, {}) if by_mod.get(mod_key) is Dictionary else {}
+	var prev_m: Dictionary = bucket.get(lid, {}) if bucket.get(lid) is Dictionary else {}
+	bucket[lid] = {
+		"tags": report_tags,
+		"best_breaches": mini(int(prev_m.get("best_breaches", 999)), sim.breaches),
+	}
+	by_mod[mod_key] = bucket
+	_meta["cleared_by_mod"] = by_mod
 	_save.SaveMeta(_meta)
+	hud.SyncMeta(_meta)
 
 
 # ---------------------------------------------------------------------------
@@ -911,6 +1721,8 @@ func _run_dev_args() -> void:
 		_dev_shot2()
 	elif args.has("--dev-shot3"):
 		_dev_shot3()
+	elif args.has("--dev-shot4"):
+		_dev_shot4()
 	elif args.has("--dev-gallery"):
 		_dev_gallery()
 	elif args.has("--dev-shot-variant"):
@@ -919,6 +1731,10 @@ func _run_dev_args() -> void:
 		_dev_behemoth()
 	elif args.has("--dev-eye"):
 		_dev_eye()
+	elif args.has("--dev-plan"):
+		_dev_plan()
+	elif args.has("--dev-balance"):
+		_dev_balance()
 	elif args.has("--dev-select"):
 		_dev_select()
 	elif args.has("--dev-held"):
@@ -1083,44 +1899,100 @@ func _dev_gallery() -> void:
 	sim.economy.budget = 5000
 	for cell in sim.cells.keys():
 		if sim.cells.has(cell):
-			sim.RemoveAt(cell)
+			sim.RemoveAt(cell, true)
 	for entry in GameData.Catalog():
 		sim.economy.Unlock(String(entry.get("id", "")))
 	sim.ExpandTerritory(6)
-	var ghost_ids := ["waver", "swing", "lantern", "hum", "toll", "relay", "anchor"]
-	for i in ghost_ids.size():
-		sim.Build("ghost", ghost_ids[i], Vector2i(4 + i * 2, 8), 0)
+	var ghost_row1 := ["waver", "swing", "lantern", "hum", "toll"]
+	for i in ghost_row1.size():
+		sim.Build("ghost", ghost_row1[i], Vector2i(6 + i * 2, 7), 0)
+	var ghost_row2 := ["relay", "anchor", "hammer", "prop", "pendulum"]
+	for i in ghost_row2.size():
+		sim.Build("ghost", ghost_row2[i], Vector2i(6 + i * 2, 9), 0)
 	var mech_ids := ["pusher", "crank", "tuner", "amp", "reach"]
 	for i in mech_ids.size():
-		sim.Build("mechanism", mech_ids[i], Vector2i(4 + i * 2, 11), 0)
-		sim.Build("crystal", "crystal", Vector2i(4 + i * 2, 12), 0)
-	sim.Build("belt", "belt", Vector2i(4, 14), 0)
-	sim.Build("belt", "belt", Vector2i(5, 14), 0)
-	sim.Build("belt", "express", Vector2i(6, 14), 0)
-	sim.Build("swapper", "arm", Vector2i(8, 14), 3)
-	sim.Build("swapper", "hand", Vector2i(10, 14), 0)
-	sim.Build("crystal", "cell", Vector2i(12, 14), 0)
-	sim.Build("ghost", "relay", Vector2i(14, 8), 0)
+		sim.Build("mechanism", mech_ids[i], Vector2i(6 + i * 2, 11), 0)
+		sim.Build("crystal", "crystal", Vector2i(6 + i * 2, 12), 0)
+	sim.Build("belt", "belt", Vector2i(6, 14), 0)
+	sim.Build("belt", "belt", Vector2i(7, 14), 0)
+	sim.Build("belt", "express", Vector2i(8, 14), 0)
+	sim.Build("swapper", "arm", Vector2i(10, 14), 3)
+	sim.Build("swapper", "hand", Vector2i(12, 14), 0)
+	sim.Build("crystal", "cell", Vector2i(14, 14), 0)
+	rig.focus = Vector2(-1.0, -0.5)
 	rig.zoom_index = 2
 	await get_tree().create_timer(1.0).timeout
 	await _save_shot("gallery")
 	get_tree().quit(0)
 
 
+## 第四夜（锚钟合奏）：验证试机阶段、长撬+撑鬼双支撑锚鬼、放置预览、工场手记、工场菜单、无尽守夜。
+func _dev_shot4() -> void:
+	await get_tree().process_frame
+	await get_tree().create_timer(0.4).timeout
+	hud.HideIntro()
+	sim.SetPrepHold(true)
+	sim.SetPaused(false)
+	# 给西侧长撬插晶，并在撑鬼东侧补一台顶足机关顶直撑鬼 → 瞬间双支撑唤醒锚鬼！
+	if bool(sim.PickCrystal(Vector2i(6, 9)).get("ok", false)):
+		sim.InsertHeld(Vector2i(6, 7))
+	sim.Build("mechanism", "pusher", Vector2i(10, 7), 2)
+	if bool(sim.PickCrystal(Vector2i(10, 9)).get("ok", false)):
+		sim.InsertHeld(Vector2i(10, 7))
+	await get_tree().create_timer(2.8).timeout
+	await _save_shot("night4_linkage")
+
+	# 放置预览 + 场强探针（展示 3D 全息鬼轮廓 + 相干越线预测）
+	_select_build("ghost", "waver")
+	_dev_hover_cell = Vector2i(8, 10)
+	await get_tree().create_timer(0.25).timeout
+	await _save_shot("night4_preview")
+	_dev_hover_cell = INVALID_CELL
+	_clear_build()
+	world.SetPlacementPreview({}, INVALID_CELL, 0, false)
+
+	# 工场手记（包含刚触发的发现）
+	hud.ToggleCodex("discoveries")
+	await get_tree().create_timer(0.25).timeout
+	await _save_shot("codex")
+	hud.ToggleCodex()
+
+	# 工场菜单
+	hud.ToggleMenu()
+	await get_tree().create_timer(0.25).timeout
+	await _save_shot("menu")
+	hud.ToggleMenu()
+
+	# 通关后进入无尽守夜 + 2× 速度
+	sim.SetPrepHold(false)
+	sim._win()
+	await get_tree().create_timer(0.2).timeout
+	_enter_endless()
+	_toggle_speed()
+	await get_tree().create_timer(0.35).timeout
+	print("DEV_SHOT4 endless=%s wave=%d discoveries=%d ghosts_disc=%d links=%d" % [
+		str(sim.IsEndless()), sim.waves.next_index,
+		_codex.Count(), _codex.GhostDiscoveredCount(), sim.links.size(),
+	])
+	await _save_shot("endless")
+	get_tree().quit(0)
+
+
 func _dev_shot2() -> void:
-	# 第二夜（走廊）：拍准备阶段与两只鬼摆成一条线的样子。
+	# 第二夜（脉冲走廊）：展示西边翘脚鬼通电自动唤醒东边接力鬼 + 走廊轨道物流。
 	await get_tree().process_frame
 	await get_tree().create_timer(0.6).timeout
 	await _save_shot("night2_intro")
 	hud.HideIntro()
+	sim.SetPrepHold(true)
 	sim.SetPaused(false)
 	sim.Build("mechanism", "pusher", Vector2i(5, 4), 2)
 	if bool(sim.PickCrystal(Vector2i(6, 4)).get("ok", false)):
 		sim.InsertHeld(Vector2i(5, 4))
-	sim.Build("ghost", "swing", Vector2i(11, 4), 0)
-	sim.Build("mechanism", "pusher", Vector2i(12, 4), 2)
-	if bool(sim.PickCrystal(Vector2i(8, 4)).get("ok", false)):
-		sim.InsertHeld(Vector2i(12, 4))
+	sim.Build("ghost", "relay", Vector2i(11, 4), 0)
+	sim.Build("belt", "belt", Vector2i(4, 3), 0)
+	sim.Build("belt", "belt", Vector2i(5, 3), 0)
+	sim.Build("swapper", "arm", Vector2i(6, 3), 2)
 	await get_tree().create_timer(2.6).timeout
 	await _save_shot("night2")
 	get_tree().quit(0)
@@ -1184,6 +2056,52 @@ func _dev_eye() -> void:
 	get_tree().quit(0)
 
 
+## 平视全景验收：搭好参考机器，站到核心旁，按 W 往前走；
+## 再往西一直走，证明主角能走出领地，而镜头仍然框着整台机器。
+func _dev_plan() -> void:
+	await get_tree().process_frame
+	hud.HideIntro()
+	sim.SetPaused(false)
+	Behemoth.Build(sim)
+	await get_tree().create_timer(1.2).timeout
+	_enter_plan()
+	rig.plan_pos = Vector3(2.0, CameraRig.PLAN_AVATAR_Y, 3.0)
+	await get_tree().create_timer(0.5).timeout
+	var p0 := rig.plan_pos
+	_press_key(KEY_W, true)
+	await get_tree().create_timer(0.6).timeout
+	_press_key(KEY_W, false)
+	await get_tree().create_timer(0.2).timeout
+	print("DEV_PLAN mode=%s dist=%.2f start=%s after_w=%s moved_north=%s" % [
+		"PLAN" if rig.IsPlan() else "OTHER", CameraRig.PlanDistance(sim.grid),
+		str(p0), str(rig.plan_pos), str(rig.plan_pos.z < p0.z),
+	])
+	await _save_shot("plan_view")
+	_press_key(KEY_A, true)
+	await get_tree().create_timer(4.2).timeout
+	_press_key(KEY_A, false)
+	await get_tree().create_timer(0.3).timeout
+	var cell := sim.grid.WorldToCell(Vector2(rig.plan_pos.x, rig.plan_pos.z))
+	print("DEV_PLAN after_a pos=%s cell=%s in_build=%s in_field=%s fov=%.1f cam=%s dist=%.1f" % [
+		str(rig.plan_pos), str(cell), str(sim.grid.InBuildArea(cell)), str(sim.grid.InField(cell)),
+		rig.camera.fov if rig.camera != null else -1.0,
+		str(rig.camera.position) if rig.camera != null else "?",
+		rig._plan_dist,
+	])
+	await _save_shot("plan_walk")
+	_exit_plan()
+	get_tree().quit(0)
+
+
+## 数值模型：打印逐波分析表与预算玩家实测表，然后退出。
+func _dev_balance() -> void:
+	print("--- BALANCE MODEL ROWS ---")
+	print(BalanceModel.FormatRows())
+	print("--- BALANCE MODEL SUMMARY ---")
+	print(BalanceModel.FormatSummary())
+	get_tree().quit(0)
+
+
 func _press_key(key: int, pressed: bool) -> void:
 	var ev := InputEventKey.new()
 	ev.keycode = key
@@ -1196,6 +2114,7 @@ func _press_key(key: int, pressed: bool) -> void:
 func _dev_click_card() -> void:
 	await get_tree().process_frame
 	if GameSession.current_level != "02":
+		hud.ShowStageSelect()
 		await get_tree().create_timer(0.6).timeout
 		var card: Panel = hud._intro_cards.get("02")
 		if card != null:
@@ -1301,7 +2220,7 @@ func _dev_link() -> void:
 	get_tree().quit(0)
 
 
-## 选中 / 拆除：验证左键选中出现数值面板、Delete 全额退款。
+## 选中 / 拆除：验证左键选中出现数值面板、Delete 返还 70%。
 func _dev_select() -> void:
 	await get_tree().process_frame
 	hud.HideIntro()
@@ -1318,6 +2237,11 @@ func _dev_select() -> void:
 		str(not sim.cells.has(Vector2i(3, 8))),
 	])
 	await _save_shot("after_remove")
+	# 有电的鬼晶：拆除按钮应禁用（先用电 / 挪走）
+	_select_cell(Vector2i(5, 8))
+	await get_tree().create_timer(0.35).timeout
+	print("DEV_SELECT charged_crystal remove_disabled=%s" % str(hud._ins_remove.disabled))
+	await _save_shot("inspector_crystal")
 	# 再看一眼机关面板：作用 / 耗能 / 每颗晶能撑多久
 	sim.Build("mechanism", "pusher", Vector2i(4, 8), 2)
 	_select_cell(Vector2i(4, 8))
@@ -1336,7 +2260,9 @@ func _dev_held() -> void:
 	await _save_shot("held")
 	sim.DropHeld(Vector2i(7, 8))
 	await get_tree().create_timer(0.5).timeout
-	print("DEV_HELD held=%d slot_visible=%s" % [sim.held_crystal, str(hud._held_slot.visible)])
+	print("DEV_HELD held=%d slot_visible=%s world_preview=%s" % [
+		sim.held_crystal, str(hud._held_slot.visible), str(world._held_preview.visible),
+	])
 	await _save_shot("held_dropped")
 	get_tree().quit(0)
 

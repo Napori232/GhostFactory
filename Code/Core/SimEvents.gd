@@ -20,6 +20,8 @@ signal MechanismEnergyChanged(mech_id: int, units: float)
 
 ## 某颗鬼晶的存量变化（充能或放电）。
 signal CrystalChanged(crystal_id: int, charge: float)
+## 鬼晶被充能（包含脉冲源坐标与目标晶坐标，供视图画能量传递弧线）。
+signal CrystalCharged(ghost_id: int, crystal_id: int, from_pos: Vector2, to_pos: Vector2, amount: float)
 ## 鬼晶被拿在手上。
 signal CrystalHeld(crystal_id: int, ok: bool)
 ## 鬼晶插入机关。
@@ -54,11 +56,19 @@ signal Built(kind: String, entity_id: int, cell: Vector2i)
 signal Removed(kind: String, entity_id: int)
 ## 整体挪位（鬼 / 机关 / 传送带 / 搬运装置）。插槽里的鬼晶会跟着一起走。
 signal Moved(kind: String, entity_id: int, from_cell: Vector2i, to_cell: Vector2i)
+## 原地旋转朝向（鬼 / 机关 / 传送带 / 装卸臂）。
+signal Rotated(kind: String, entity_id: int, cell: Vector2i, facing: int)
+## 进入无尽守夜模式。
+signal EndlessStarted(wave_index: int)
 ## 领地扩张：新的可放置矩形 + 被合法化的越界造物数量。
 signal TerritoryExpanded(rect: Rect2i, annexed: int)
 ## 一处越界造物被魅拆掉。
 signal OutlawRazed(cell: Vector2i, kind: String)
 ## 教程提示变化。
 signal HintChanged(text: String)
+## 试机锁定状态变化（true = 物理实时运行，波次倒计时暂停）。
+signal PrepHoldChanged(held: bool)
+## 试机阶段一键补满鬼晶电量。
+signal LabRefilled
 ## 世界被整体重建（失败回溯 / 读档）。视图收到后应重建全部实体节点。
 signal WorldRestored

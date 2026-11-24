@@ -1,0 +1,98 @@
+{
+  "id": "04",
+  "name": "第四夜 · 锚钟合奏",
+  "subtitle": "新鬼：锚鬼、撑鬼与守夜钟 · 双支撑巨构 · 异频调谐",
+  "badge": "新鬼：锚鬼/撑鬼/守夜钟 · 终夜",
+  "featured_ghosts": ["anchor", "prop", "toll"],
+  "next_level": "",
+  "start_zoom": 3,
+  "grid": { "w": 19, "h": 19 },
+  "buildable": { "x": 6, "y": 6, "w": 7, "h": 7 },
+  "center_radius": 1.8,
+  "spawn_radius": 12.5,
+  "max_breaches": 10,
+  "budget": 65,
+  "allow_outlaw": true,
+  "expand_per_wave": 1,
+  "outlaw_pressure": 0.5,
+  "aggro_radius": 7.0,
+  "outlaw_attack_time": 2.6,
+  "unlocks": [
+    "waver", "swing", "lantern", "hum", "toll", "relay", "anchor",
+    "hammer", "prop", "pendulum",
+    "pusher", "crank", "tuner", "amp", "reach",
+    "belt", "express", "arm", "hand", "crystal", "cell"
+  ],
+  "initial": [
+    { "kind": "mechanism", "type": "crank", "cell": [6, 7], "facing": 0 },
+    { "kind": "ghost", "type": "anchor", "cell": [8, 7], "facing": 0 },
+    { "kind": "ghost", "type": "prop", "cell": [9, 7], "facing": 0 },
+    { "kind": "ghost", "type": "toll", "cell": [8, 11], "facing": 0 }
+  ],
+  "initial_crystals": [
+    { "cell": [6, 9], "charge": 5 },
+    { "cell": [10, 9], "charge": 5 },
+    { "cell": [8, 9], "charge": 0 }
+  ],
+  "hints": [
+    { "when": "lab_prep", "text": "试机阶段：北边长撬顶不动巨鬼——试试把东邻那只未知鬼顶直，让它替巨鬼扛住第二个支撑！南边巨钟则需节拍机关调频。" },
+    { "when": "no_mechanism", "text": "锚鬼需要双支撑（如长撬 + 撑鬼）；守夜钟 3.2s 周期可用节拍机关调成 2.0s 合奏。" },
+    { "when": "no_power", "text": "把充能鬼晶拖进长撬，再在撑鬼东侧补一台顶足机关通电，见证「以鬼撑鬼」瞬间引爆双鬼！" },
+    { "when": "outlaw", "text": "越界造物会引魅集火并令鬼屋激增，但守到清波扩地就能将它收编。" },
+    { "when": "no_belt", "text": "波次变厚了：拖拽连铺传送带（B）配装卸臂（N），把供能做成自持闭环。" },
+    { "when": "no_arm", "text": "放一台装卸臂（N），青箭朝来料带、琥珀背对回程带（R 可随时旋转）。" },
+    { "when": "resonance", "text": "用节拍机关把守夜钟与快拍摆臂都调到 2.0s 同拍，触发全场机器共振！" },
+    { "when": "ghost_idle", "text": "给西侧长撬插晶，同时在 (10,7) 补一台顶足机关顶直撑鬼，就能瞬间唤醒锚鬼的 2.30 巨幅脉冲！" },
+    { "when": "default", "text": "全图鉴终夜合奏：双支撑锚鬼、承重撑鬼、节拍调谐、共鸣腔与传声筒任你组合，通关后可直入无尽守夜！" }
+  ],
+  "waves": [
+    {
+      "prep": 32.0,
+      "groups": [
+        { "count": 4, "interval": 2.0, "center_deg": 225, "arc_deg": 50, "hp": 50, "speed": 0.55 }
+      ]
+    },
+    {
+      "prep": 28.0,
+      "groups": [
+        { "count": 4, "interval": 1.8, "center_deg": 180, "arc_deg": 40, "hp": 65, "speed": 0.55 },
+        { "count": 4, "interval": 1.5, "center_deg": 0, "arc_deg": 40, "hp": 30, "speed": 0.95 }
+      ]
+    },
+    {
+      "prep": 26.0,
+      "groups": [
+        { "count": 2, "interval": 2.6, "center_deg": 270, "arc_deg": 20, "hp": 140, "speed": 0.40, "armor": 0.45 },
+        { "count": 5, "interval": 1.8, "center_deg": 90, "arc_deg": 90, "hp": 60, "speed": 0.55 }
+      ]
+    },
+    {
+      "prep": 26.0,
+      "groups": [
+        { "count": 10, "interval": 1.3, "center_deg": 0, "arc_deg": 360, "hp": 28, "speed": 0.95 }
+      ]
+    },
+    {
+      "prep": 26.0,
+      "groups": [
+        { "count": 3, "interval": 2.4, "center_deg": 45, "arc_deg": 90, "hp": 145, "speed": 0.42, "armor": 0.42, "radius": 10.5 },
+        { "count": 4, "interval": 1.6, "center_deg": 225, "arc_deg": 80, "hp": 50, "speed": 0.70 }
+      ]
+    },
+    {
+      "prep": 32.0,
+      "groups": [
+        { "count": 1, "interval": 1.0, "center_deg": 270, "arc_deg": 0, "hp": 360, "speed": 0.20, "armor": 0.20, "boss": true, "radius": 9.5 },
+        { "count": 6, "interval": 1.5, "center_deg": 0, "arc_deg": 360, "hp": 28, "speed": 0.95 }
+      ]
+    }
+  ],
+  "rewards": [
+    { "budget": 35 },
+    { "budget": 38 },
+    { "budget": 42 },
+    { "budget": 46 },
+    { "budget": 52 },
+    { "budget": 56, "expand": 2 }
+  ]
+}

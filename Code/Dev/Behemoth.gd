@@ -95,7 +95,7 @@ static func _clear_field(sim: Sim) -> void:
 	var cells: Array = sim.cells.keys()
 	for cell in cells:
 		if sim.cells.has(cell):
-			sim.RemoveAt(cell)
+			sim.RemoveAt(cell, true)
 
 
 ## 机器当前状态的读数。测试与 dev 场景共用。

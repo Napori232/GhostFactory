@@ -45,6 +45,18 @@ func SourceCount() -> int:
 	return _pos.size()
 
 
+## 复制一份独立脉冲场（用于放置预览，不改动当前规则场）。
+func Clone() -> SimField:
+	var copy := SimField.new()
+	copy.speed = speed
+	copy._pos = _pos.duplicate()
+	copy._period = _period.duplicate()
+	copy._phase = _phase.duplicate()
+	copy._amp = _amp.duplicate()
+	copy._range = _range.duplicate()
+	return copy
+
+
 ## 采样某点的合成振幅（峰值包络口径）。
 func EnvelopeAt(p: Vector2) -> float:
 	var count := _pos.size()

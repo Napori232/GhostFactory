@@ -23,10 +23,15 @@ var group: int = 0
 var spawned: int = 0
 var spawn_timer: float = 0.0
 var spawn_radius: float = 8.0
+## 无尽守夜模式：清空全部预置波后，自动按确定性配方生成下一波。
+var endless: bool = false
+var _endless_base_count: int = 0
 
 
 func Configure(wave_defs: Array, radius: float) -> void:
-	defs = wave_defs
+	defs = wave_defs.duplicate(true)
+	_endless_base_count = defs.size()
+	endless = false
 	spawn_radius = maxf(1.0, radius)
 	next_index = 0
 	state = DONE if defs.is_empty() else PREP
@@ -34,6 +39,101 @@ func Configure(wave_defs: Array, radius: float) -> void:
 	time_to_wave = 0.0
 	if not defs.is_empty():
 		Begin(0)
+
+
+## 开启无尽守夜：追加下一波确定性波次并进入准备阶段。
+func StartEndless() -> int:
+	endless = true
+	next_index = maxi(next_index, defs.size())
+	if next_index >= defs.size():
+		var w := GenerateEndlessWave(next_index - _endless_base_count + 1, spawn_radius)
+		defs.append(w)
+	Begin(next_index)
+	return next_index
+
+
+## 提前结束当前准备倒计时，立刻开波。返回跳过前的剩余秒数（非准备态返回 0）。
+func SkipPrep() -> float:
+	if state != PREP or prep_timer <= 0.0:
+		return 0.0
+	var skipped := prep_timer
+	prep_timer = 0.0
+	time_to_wave = 0.0
+	return skipped
+
+
+## 确定性生成第 tier 波无尽波次（1, 2, 3...），每 3 波出一次魅王。
+static func GenerateEndlessWave(tier: int, radius: float) -> Dictionary:
+	var t := maxi(1, tier)
+	var is_boss := (t % 3) == 0
+	var base_deg := float((t * 135) % 360)
+	var opp_deg := float((t * 135 + 180) % 360)
+	var groups: Array = []
+	var near_r := maxf(5.5, radius * clampf(0.88 - float(t) * 0.025, 0.58, 0.88))
+	if is_boss:
+		var boss_hp := 340.0 + float(t) * 28.0
+		var boss_speed := clampf(0.18 + float(t) * 0.008, 0.18, 0.30)
+		groups.append({
+			"count": 1,
+			"interval": 1.0,
+			"center_deg": base_deg,
+			"arc_deg": 0.0,
+			"hp": boss_hp,
+			"speed": boss_speed,
+			"armor": 0.2,
+			"boss": true,
+			"radius": near_r,
+		})
+		groups.append({
+			"count": mini(14, 5 + t),
+			"interval": maxf(0.65, 1.4 - float(t) * 0.05),
+			"center_deg": 0.0,
+			"arc_deg": 360.0,
+			"hp": 26.0 + float(t) * 3.0,
+			"speed": clampf(0.92 + float(t) * 0.02, 0.92, 1.20),
+		})
+		groups.append({
+			"count": mini(6, 1 + int(floor(float(t) / 3.0))),
+			"interval": 2.2,
+			"center_deg": opp_deg,
+			"arc_deg": 60.0,
+			"hp": 140.0 + float(t) * 10.0,
+			"speed": 0.42,
+			"armor": 0.4,
+		})
+	else:
+		groups.append({
+			"count": mini(10, 4 + int(floor(float(t) / 2.0))),
+			"interval": maxf(0.85, 1.8 - float(t) * 0.06),
+			"center_deg": base_deg,
+			"arc_deg": 90.0,
+			"hp": 62.0 + float(t) * 7.0,
+			"speed": clampf(0.55 + float(t) * 0.02, 0.55, 0.85),
+		})
+		groups.append({
+			"count": mini(6, 2 + int(floor(float(t) / 3.0))),
+			"interval": 2.2,
+			"center_deg": opp_deg,
+			"arc_deg": 50.0,
+			"hp": 125.0 + float(t) * 9.0,
+			"speed": 0.42,
+			"armor": 0.42,
+			"radius": near_r,
+		})
+		if t >= 2:
+			groups.append({
+				"count": mini(12, 4 + t),
+				"interval": maxf(0.65, 1.35 - float(t) * 0.04),
+				"center_deg": 0.0,
+				"arc_deg": 360.0,
+				"hp": 24.0 + float(t) * 2.5,
+				"speed": clampf(0.95 + float(t) * 0.015, 0.95, 1.20),
+			})
+	return {
+		"prep": 22.0,
+		"groups": groups,
+		"endless_tier": t,
+	}
 
 
 ## 回到第 index 波的准备阶段（失败回溯用）。
@@ -98,9 +198,16 @@ func Step(dt: float, alive: int, out: Array, bonus: int = 0) -> void:
 			out.append({"op": "wave_clear", "index": next_index})
 			next_index += 1
 			if next_index >= defs.size():
-				state = DONE
-				time_to_wave = 0.0
-				out.append({"op": "all_clear"})
+				if endless:
+					var tier := next_index - _endless_base_count + 1
+					defs.append(GenerateEndlessWave(tier, spawn_radius))
+					state = PREP
+					prep_timer = float(_wave(next_index).get("prep", 22.0))
+					time_to_wave = prep_timer
+				else:
+					state = DONE
+					time_to_wave = 0.0
+					out.append({"op": "all_clear"})
 			else:
 				state = PREP
 				prep_timer = float(_wave(next_index).get("prep", 10.0))

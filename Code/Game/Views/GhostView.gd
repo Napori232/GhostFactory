@@ -15,8 +15,16 @@ var _head_mat: StandardMaterial3D
 var _ring: MeshInstance3D
 var _ring_mat: StandardMaterial3D
 var _foot: MeshInstance3D
+var _foot_mat: StandardMaterial3D
 var _lean: Vector2 = Vector2.RIGHT
 var _stand_emission: float = 0.45
+var _relay_rings: Array = []
+var _lock_mats: Array = []
+var _prop_pad_mat: StandardMaterial3D
+var _buff_ring: MeshInstance3D
+var _buff_ring_mat: StandardMaterial3D
+var _body_color: Color = Color(0.47, 0.83, 1.0)
+var _glow_color: Color = Color(0.78, 0.95, 1.0)
 
 
 func Bind(sim: Sim, ghost_id: int) -> void:
@@ -24,12 +32,15 @@ func Bind(sim: Sim, ghost_id: int) -> void:
 	var g: SimGhost = sim.ghosts.get(ghost_id)
 	if g != null:
 		_build(g)
+		position = Vector3(g.base.x, 0.0, g.base.y)
 
 
 func _build(g: SimGhost) -> void:
 	var geo: Dictionary = g.def.get("geometry", {})
 	var body_color := Color(String(geo.get("color", "#79d4ff")))
 	var glow_color := Color(String(geo.get("glow", "#c8f2ff")))
+	_body_color = body_color
+	_glow_color = glow_color
 	var size_arr: Array = geo.get("body", [0.62, 1.02, 0.46])
 	var body_size := Vector3(float(size_arr[0]), float(size_arr[1]), float(size_arr[2]))
 
@@ -41,6 +52,9 @@ func _build(g: SimGhost) -> void:
 	_body_mat.rim = 0.55
 	_body_mat.rim_tint = 0.3
 	_head_mat = Palette.Glow(glow_color.darkened(0.12), 0.0)
+	_relay_rings.clear()
+	_lock_mats.clear()
+	_prop_pad_mat = null
 
 	var style := String(geo.get("style", "lean"))
 	match style:
@@ -77,6 +91,7 @@ func _build(g: SimGhost) -> void:
 
 	_build_foot(body_color)
 	_build_ring(glow_color)
+	_build_buff_ring()
 
 
 func _build_lean(body_color: Color, body_size: Vector3) -> void:
@@ -264,6 +279,7 @@ func _build_antenna(body_color: Color, body_size: Vector3) -> void:
 		ring.position = Vector3(0, body_size.y * (0.45 + 0.19 * float(i)), 0)
 		ring.material_override = _head_mat
 		_body.add_child(ring)
+		_relay_rings.append(ring)
 
 	var tip := MeshInstance3D.new()
 	var tip_mesh := SphereMesh.new()
@@ -346,7 +362,8 @@ func _build_prop(body_color: Color, body_size: Vector3) -> void:
 	var pad_mesh := BoxMesh.new()
 	pad_mesh.size = Vector3(0.42, 0.1, 0.3)
 	pad.mesh = pad_mesh
-	pad.material_override = _head_mat
+	_prop_pad_mat = Palette.Glow(_glow_color, 0.12)
+	pad.material_override = _prop_pad_mat
 	pad.position = Vector3(0, body_size.y * 0.86, 0.34)
 	_body.add_child(pad)
 
@@ -406,9 +423,11 @@ func _build_anchor(body_color: Color, body_size: Vector3) -> void:
 		var lock_mesh := BoxMesh.new()
 		lock_mesh.size = Vector3(0.16, body_size.y * 0.3, 0.2)
 		lock.mesh = lock_mesh
-		lock.material_override = _head_mat
+		var lmat := Palette.Glow(_glow_color, 0.05)
+		lock.material_override = lmat
 		lock.position = Vector3(body_size.x * 0.55 * side, body_size.y * 0.62, 0)
 		_body.add_child(lock)
+		_lock_mats.append(lmat)
 
 
 ## 提灯鬼：一根提着灯的细杆。
@@ -446,9 +465,27 @@ func _build_foot(body_color: Color) -> void:
 	var foot_mesh := BoxMesh.new()
 	foot_mesh.size = Vector3(0.20, 0.09, 0.30)
 	_foot.mesh = foot_mesh
-	_foot.material_override = Palette.Solid(body_color.darkened(0.5), 0.0, 0.8)
+	_foot_mat = Palette.Glow(body_color.darkened(0.42), 0.0)
+	_foot.material_override = _foot_mat
 	_foot.position = Vector3(0, 0.05, 0.40)
 	add_child(_foot)
+
+
+func _build_buff_ring() -> void:
+	_buff_ring = MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.40
+	torus.outer_radius = 0.44
+	torus.rings = 28
+	torus.ring_segments = 6
+	_buff_ring.mesh = torus
+	_buff_ring.rotation.x = PI * 0.5
+	_buff_ring.position = Vector3(0, 0.52, 0)
+	_buff_ring_mat = Palette.Additive(Palette.ACCENT, 0.0)
+	_buff_ring.material_override = _buff_ring_mat
+	_buff_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_buff_ring.visible = false
+	add_child(_buff_ring)
 
 
 func _build_ring(glow_color: Color) -> void:
@@ -467,7 +504,7 @@ func _build_ring(glow_color: Color) -> void:
 	add_child(_ring)
 
 
-func Sync(sim: Sim, _now: float) -> void:
+func Sync(sim: Sim, now: float) -> void:
 	var g: SimGhost = sim.ghosts.get(id)
 	if g == null:
 		visible = false
@@ -480,14 +517,76 @@ func Sync(sim: Sim, _now: float) -> void:
 
 	var energy := 0.0
 	var head_energy := 0.0
-	if g.standing:
+	var active_ring := g.standing
+	if g.IsRelay():
+		var relaying := g.relay_active > 0.0 or g.relay_due >= 0.0
+		active_ring = relaying
+		if relaying:
+			energy = _stand_emission * 0.8
+			head_energy = _stand_emission * 2.1
+		for i in _relay_rings.size():
+			var rr: MeshInstance3D = _relay_rings[i]
+			if relaying:
+				var sc := 1.0 + 0.14 * sin(now * 8.0 + float(i) * 1.1)
+				rr.scale = Vector3(sc, sc, 1.0)
+			else:
+				rr.scale = Vector3.ONE
+	elif g.IsTopple() or g.IsOscillate():
+		var burst := g.burst_active > 0.0
+		var fast := g.IsOscillate() and absf(g.angular_velocity) >= g.trigger_speed * 0.65
+		active_ring = burst or fast
+		if burst:
+			energy = _stand_emission * 1.25
+			head_energy = _stand_emission * 2.3
+		elif fast:
+			energy = _stand_emission * 0.65
+			head_energy = _stand_emission * 1.2
+	elif g.standing:
 		energy = _stand_emission
 		head_energy = _stand_emission * 1.55
+		if g.IsBrace() and g.support_load == 0:
+			energy *= 0.35
+			head_energy *= 0.45
+
 	_body_mat.emission_energy_multiplier = energy
 	_head_mat.emission_energy_multiplier = head_energy
 
-	_ring.visible = g.standing
-	if g.standing:
-		var breath := 0.5 + 0.5 * sin(g.phase)
+	# 受力脚指示：被机关或撑鬼顶住时微微泛光，接触状态一目了然
+	if _foot_mat != null:
+		_foot_mat.emission_energy_multiplier = 0.75 if g.last_contacts > 0 else 0.0
+
+	# 锚鬼双锁指示：每个支撑点各自亮一侧
+	for i in _lock_mats.size():
+		var lm: StandardMaterial3D = _lock_mats[i]
+		var engaged := g.last_contacts > i
+		lm.emission = Palette.ACCENT if engaged else _glow_color
+		lm.emission_energy_multiplier = 1.85 if engaged else 0.05
+
+	# 撑鬼承重垫指示：承重亮翡翠色，满载 / 超载转琥珀告警
+	if _prop_pad_mat != null:
+		if g.support_load > 0:
+			var heavy := g.support_capacity > 0 and g.support_load >= g.support_capacity
+			_prop_pad_mat.emission = Palette.WARN if heavy else Palette.ACCENT
+			_prop_pad_mat.emission_energy_multiplier = 1.8 if heavy else 1.25
+		else:
+			_prop_pad_mat.emission = _glow_color
+			_prop_pad_mat.emission_energy_multiplier = 0.08
+
+	# 改鬼机关增幅光环（节拍 / 放大 / 延长）
+	if _buff_ring != null:
+		var buffed := g.amp_mult > 1.01 or g.range_mult > 1.01 or g.period_override > 0.0
+		_buff_ring.visible = buffed
+		if buffed:
+			var bcol := Color(0.50, 0.78, 1.0)
+			if g.amp_mult > 1.01:
+				bcol = Color(0.95, 0.58, 0.78)
+			elif g.range_mult > 1.01:
+				bcol = Color(0.60, 0.94, 0.84)
+			_buff_ring.position.y = 0.56 + 0.08 * sin(now * 3.4 + float(id))
+			_buff_ring_mat.albedo_color = Color(bcol.r, bcol.g, bcol.b, 0.36 + 0.16 * sin(now * 4.5))
+
+	_ring.visible = active_ring
+	if active_ring:
+		var breath := 0.5 + 0.5 * sin(g.phase if g.standing else now * 7.0)
 		_ring.scale = Vector3.ONE * (1.0 + 0.10 * breath)
-		_ring_mat.albedo_color.a = 0.22 + 0.32 * breath
+		_ring_mat.albedo_color.a = 0.22 + 0.34 * breath

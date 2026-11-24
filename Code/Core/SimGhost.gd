@@ -65,6 +65,8 @@ var cost: int = 0
 var amp_mult: float = 1.0
 var range_mult: float = 1.0
 var period_override: float = 0.0
+## 本 tick 实际顶住这只鬼脚部的支撑数（机关 + 撑鬼），供视图与数值面板读。
+var last_contacts: int = 0
 
 # 接力鬼的状态
 var relay_delay: float = 0.12
@@ -159,6 +161,7 @@ func Configure(id_: int, type_id_: String, d: Dictionary, cell_: Vector2i, facin
 	amp_mult = 1.0
 	range_mult = 1.0
 	period_override = 0.0
+	last_contacts = 0
 	# 初始就处于翘脚状态（rest），不立正。
 	angle = rest_angle
 	angular_velocity = 0.0
@@ -242,6 +245,7 @@ func EffRange() -> float:
 ## contacts 为本 tick 同时顶住这只鬼的支撑数（机关 + 撑鬼）。
 ## 返回 true 表示本步产生了一次脉冲。
 func Step(dt: float, push_torque: float, events: SimEvents, now: float = 0.0, contacts: int = 1) -> bool:
+	last_contacts = contacts
 	if IsRelay():
 		# 接力鬼没有倾角物理：它只在被脉冲扫到时动作（调度在 Sim 里）。
 		return false

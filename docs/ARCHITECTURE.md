@@ -253,26 +253,28 @@ env ≥ damage_line → 每秒伤害 = (env − damage_line) · dps_scale · arm
 
 ### 3.14 相机、选择与拆除
 
-**双视角**（`CameraRig`）：
+**三视角**（`CameraRig`）：
 
 | 模式 | 行走 | 观察 | 说明 |
 |---|---|---|---|
 | `BUILD` | WASD 平移、Q/E 旋转、滚轮 5 档缩放 | 斜俯视 52° | W 朝「镜头看的方向」（`PanDelta()` 唯一口径） |
 | `EYE` | WASD 自由移动、Q/E 升降、Shift 加速 | **右键拖动**观察、pitch ±72° | 站到机关之间平视；不建造、不拾取 |
+| `PLAN` | WASD **移动主角**、Shift 加速 | 固定 28°、镜头距 = 地图最大边 + 5 | 一屏看全图；主角可穿机关、走出领地/地图；建造栏保留 |
 
-- `CameraRig.PanDelta(yaw, input)` 与 `EyeDir(yaw, pitch)` 是纯函数，测试直接断言方向；
+- `CameraRig.PanDelta(yaw, input)`、`PlanDelta(yaw, input)` 与 `EyeDir(yaw, pitch)` 是纯函数，测试直接断言方向；
 - 幽灵视角用**右键拖动**观察（不捕获鼠标，HUD 仍可点）；`Tab` / `V` / `Esc` 或顶栏按钮返回；
-- 两种模式都不暂停世界；进入 EYE 时隐藏建造栏 / 右侧面板 / 提示条，只留顶栏与一条操作提示。
+- 平视全景 `G` 进入 / 返回，`Tab` 从主角位置进幽灵视角；镜头**以地图中心为锚**、主角到边缘时轻微跟随（最多 5~6 格，全图仍在一屏内）；
+- 三种模式都不暂停世界；进入 EYE 时隐藏建造栏 / 右侧面板 / 提示条；PLAN 保留建造栏与提示条，但收起右侧读数面板，把宽度让给地图（下一波构成压到顶部平视条第二行）。
 
 **选择 / 拆除**（`Main` + `Hud`）：
 
 - 左键点实体 → `Main._select_cell()`：`WorldView.SetSelection()` 画脉动青环，`Hud.ShowInspector(cell)` 弹数值面板；
-- `Delete` / 面板「拆除」→ `Sim.RemoveAt(cell)`，全额退款；拆机关/带子时槽里/带面上的晶落到地上；
+- `Delete` / 面板「拆除」→ `Sim.RemoveAt(cell)`，按 `salvage_ratio`（0.7）返还；拆机关/带子时槽里/带面上的晶落到地上；
 - 结构变化（`Built` / `Removed` / `Moved`）后，`Main` 会校验选中格是否还有东西，没有就清掉；
 - 面板里的数值每帧只在该面板可见时刷新（`Hud.Refresh` → `_refresh_inspector`）。
 
 **手持鬼晶**：不再有挂在相机前的 3D 图标（曾经放下后不刷新、还会和建造栏打架）。
-手持状态只显示在 `HeldSlot`（建造栏左侧的 HUD 槽位）；空手整条隐藏。
+手持状态只显示在 `HeldSlot`（左下独立的 HUD 条）；空手整条隐藏，秘书鬼提示在它右边。
 
 ### 3.15 鬼与鬼的物理联动
 
@@ -353,7 +355,7 @@ env ≥ damage_line → 每秒伤害 = (env − damage_line) · dps_scale · arm
 | 新的敌人行为 | `SimEnemy` + `Sim._tick_enemies` | 要 |
 | 新的物流形态（分流器、机械臂） | 新的 `Sim*` + `Sim` 的 tick 与 Build 分支 | 要 |
 | 新的波次读数 / 威胁口径 | 改 `WaveMath`，HUD 与 `BalanceAudit` 自动跟上 | 要（只改一处） |
-| 新的开始界面 / 面板 | 改 `Hud.gd`；夜卡从 `GameData.LevelIds()` 生成 | 不用改 Core |
+| 新的开始界面 / 面板 | 改 `Hud.gd`；夜卡从 `GameData.LevelIds()` 生成；背景层在 `IntroBackdrop.gd` | 不用改 Core |
 
 扩展时优先**加数据字段**，不要加全局分支；新判定类型也应保持「一条阈值 + 一个产出」的形状。
 
@@ -394,7 +396,7 @@ env ≥ damage_line → 每秒伤害 = (env − damage_line) · dps_scale · arm
 | 鬼 | 无人施力保持翘脚、被顶立正、立正即发脉冲、按周期续发、推身倒下 |
 | 机关 | 每次发力扣 1 单位、耗尽停摆 |
 | 充能 | 最近空晶、槽内不充、带面上的晶能充 |
-| 建造 | 越界 / 占用 / 未知类型 / 未解锁 / 预算不足 / 全额退款 |
+| 建造 | 越界 / 占用 / 未知类型 / 未解锁 / 预算不足 / 70% 返还 |
 | 调场 | 鬼 / 机关 / 带子 / 装置整体挪位、旧格释放、插槽鬼晶跟随、非法目标拒绝 |
 | 搬运 | 拿起 / 手满 / 放下 / 插入 / 空晶拒插 / 取出 |
 | 自动化 | 搬运手把充能晶换进缺电机关、抽走 1 单位、旧晶落地、没电后再换 |
@@ -425,10 +427,12 @@ env ≥ damage_line → 每秒伤害 = (env − damage_line) · dps_scale · arm
 | 实战 | 会换晶的脚本玩家能零漏守住第一波 |
 | 一拱全爆 | 两只同相鬼中间越线，魅被直接抹杀 |
 | 暂停 | 时钟冻结、仍可建造、恢复后继续 |
-| 相机 | `PanDelta` 的 W/S/A/D 方向（W 朝向镜头看的方向）；`EyeDir` 的默认朝向与 pitch |
-| 拆除 | 鬼可拆、全额退款、格子释放（`RemoveAt` 的 UI 入口） |
+| 相机 | `PanDelta` 的 W/S/A/D 方向（W 朝向镜头看的方向）；`PlanDelta` 的平视全景方向；`EyeDir` 的默认朝向与 pitch |
+| 平视全景 | 一屏装下 13×13 / 15×9 / 23×23、主角能走出 5×5 领地与地图边界、幽灵视角接住主角坐标 |
+| 拆除 | 鬼可拆、返还 70%、槽内晶落地且电量不变、格子释放 |
 | 鬼的联动 | 锤鬼砸身体/脚的方向与冲量；撑鬼的支撑计数；锤 → 摆锤的速度触发 |
 | 数值曲线 | 每夜波数、首波预算、预算不倒退、boss 波是威胁峰值、第三夜总预算放得下参考机器 |
+| 数值模型 | 清场泡覆盖率、预算玩家逐波计时、鬼能充入/消耗、零漏、boss 前买得起泡 |
 | 存档 | 默认档、往返、v0 → 当前版本迁移 |
 
 另外有一条**输入链**的端到端检查：`Godot --path . -- --dev-input` 会注入鼠标事件，
@@ -439,9 +443,11 @@ env ≥ damage_line → 每秒伤害 = (env − damage_line) · dps_scale · arm
 
 | 命令 | 检查什么 |
 |---|---|
-| `-- --dev-select` | 左键选中 → 面板出现 → Delete 拆除 → 预算 +10、鬼消失；再选中机关 |
+| `-- --dev-select` | 左键选中 → 面板出现 → Delete 拆除 → 预算 +7（70%）、鬼消失；再选中机关 |
 | `-- --dev-held` | 拿起鬼晶时 HUD 槽位出现、放下后消失（`slot_visible=false`） |
 | `-- --dev-eye` | 幽灵视角截图；按住 W 后离目标更近（`closer=4.03->1.49`） |
+| `-- --dev-plan` | 平视全景：一屏全图、主角按 W 向北走、按 A 能走出领地/地图；两张截图 |
+| `-- --dev-balance` | 打印数值模型逐波表 + 预算玩家 before/after 摘要 |
 | `-- --dev-click-card` | 点「第二夜」卡片 → 重载 → `current_level=02`、`autostart=false`、开始界面关闭 |
 | `-- --dev-link` | 锤鬼→摆锤、长撬+撑鬼→锚鬼；打印 `strikes / pend_pulses / brace_load / anchor_standing / links` |
 | `-- --dev-crystal` | 按住晶拖到机关松手 → 插入；右键机关 → 取出到手上 |

@@ -1,6 +1,6 @@
 class_name WorldView
 extends Node3D
-## 场景表现层：静态地景 + 实体节点 + 光标 + 特效。
+## 场景表现层：静态地景 + 氛围工场边饰 + 实体节点 + 光标/范围/接触预览 + 能量弧/清场光柱特效。
 ## 所有状态都从 Sim 读，视图不保存任何规则状态。
 
 const GROUND_SHADER := """
@@ -8,7 +8,7 @@ shader_type spatial;
 render_mode unshaded, cull_disabled;
 
 uniform vec3 base_color : source_color = vec3(0.031, 0.047, 0.068);
-uniform vec3 line_color : source_color = vec3(0.10, 0.16, 0.20);
+uniform vec3 line_color : source_color = vec3(0.11, 0.18, 0.23);
 uniform float cell_size = 1.0;
 uniform vec2 field_size = vec2(13.0, 13.0);
 
@@ -24,16 +24,20 @@ void fragment() {
 	vec2 half_size = field_size * 0.5;
 	vec2 q = abs(wp.xz) / half_size;
 	float inside = step(q.x, 1.0) * step(q.y, 1.0);
-	float edge = 1.0 - smoothstep(0.55, 1.0, max(q.x, q.y));
-	vec3 col = mix(base_color * 0.35, base_color, inside);
-	col = mix(col, line_color, line * inside * 0.75);
-	col *= mix(0.45, 1.0, clamp(edge, 0.0, 1.0));
+	float border_dist = max(q.x, q.y);
+	float outer_frame = smoothstep(0.985, 1.0, border_dist) * step(border_dist, 1.025);
+	float edge = 1.0 - smoothstep(0.55, 1.0, border_dist);
+	vec3 col = mix(base_color * 0.32, base_color, inside);
+	col = mix(col, line_color, line * inside * 0.78);
+	col = mix(col, vec3(0.16, 0.30, 0.36), outer_frame * 0.65);
+	col *= mix(0.42, 1.0, clamp(edge, 0.0, 1.0));
 	ALBEDO = col;
 }
 """
 
 var sim: Sim
 var camera: Camera3D
+var _codex: Codex
 
 var _ghost_nodes: Dictionary = {}
 var _mech_nodes: Dictionary = {}
@@ -47,10 +51,54 @@ var _bounds_nodes: Array = []
 var _outlaw_nodes: Array = []
 var _select_marker: MeshInstance3D
 var _select_t: float = 0.0
+var _selected_cell: Vector2i = Vector2i(-999, -999)
 var _link_nodes: Array = []
 var _link_timer: float = 0.0
 var _held_preview: MeshInstance3D
 var _held_preview_mat: StandardMaterial3D
+var _avatar: Node3D
+var _avatar_ring: MeshInstance3D
+var _avatar_ring_mat: StandardMaterial3D
+
+# 放置/选中范围、3D 全息轮廓与拖拽引导线
+var _range_ring: MeshInstance3D
+var _range_mat: StandardMaterial3D
+var _sec_ring: MeshInstance3D
+var _sec_mat: StandardMaterial3D
+var _reach_bar: MeshInstance3D
+var _reach_mat: StandardMaterial3D
+var _holo_root: Node3D
+var _holo_body: MeshInstance3D
+var _holo_body_mat: StandardMaterial3D
+var _holo_foot: MeshInstance3D
+var _holo_foot_mat: StandardMaterial3D
+var _drag_line: MeshInstance3D
+var _drag_line_mat: StandardMaterial3D
+var _drag_origin_ring: MeshInstance3D
+var _target_rings: Array = []
+var _target_mats: Array = []
+
+# 未破译新鬼头顶的「？」探索标记
+var _mystery_nodes: Dictionary = {}  # ghost_id:int -> Node3D
+
+# 第一人称近距观察的 3D 物理受力点指示（翘脚点 / 身体点 / 倾斜向量 / 机关推杆触头）
+var _obs_cell: Vector2i = Vector2i(-999, -999)
+var _obs_foot: MeshInstance3D
+var _obs_foot_mat: StandardMaterial3D
+var _obs_body: MeshInstance3D
+var _obs_body_mat: StandardMaterial3D
+var _obs_vec: MeshInstance3D
+var _obs_vec_mat: StandardMaterial3D
+var _obs_head: MeshInstance3D
+var _obs_head_mat: StandardMaterial3D
+var _obs_label: Label3D
+
+# 能量传递弧线 / 啃食红线 / 清场光柱 / 漂浮尘埃
+var _arcs: Array = []           # Array[Dictionary{node, mat, life, dur}]
+var _chew_lines: Array = []     # Array[MeshInstance3D]
+var _pillars: Array = []        # Array[Dictionary{node, mat, life, dur}]
+var _motes: Array = []          # Array[Dictionary{node, base, phase, amp}]
+var _dmg_flash_gate: Dictionary = {}
 
 var _cursor: MeshInstance3D
 var _cursor_mat: StandardMaterial3D
@@ -67,29 +115,35 @@ func Bind(sim_ref: Sim, cam: Camera3D) -> void:
 	sim = sim_ref
 	camera = cam
 	_build_ground()
+	_build_atmosphere()
 	_build_bounds()
 	_build_center()
 	_build_cursor()
+	_build_preview_helpers()
 	_build_spawn_markers()
 	_heat = HeatmapView.new()
 	add_child(_heat)
 	_heat.Bind(sim)
 	_build_select_marker()
 	_build_held_preview()
+	_build_avatar()
 
 	sim.events.Built.connect(_on_structure_changed)
 	sim.events.Removed.connect(_on_structure_changed_removed)
 	sim.events.Moved.connect(_on_moved)
+	sim.events.Rotated.connect(_on_rotated)
 	sim.events.WorldRestored.connect(_rebuild_all)
 	sim.events.TerritoryExpanded.connect(_on_territory_expanded)
 	sim.events.OutlawRazed.connect(func(_cell: Vector2i, _kind: String): _rebuild_outlaw_rings())
 	sim.events.EnemySpawned.connect(_on_enemy_spawned)
+	sim.events.EnemyDamaged.connect(_on_enemy_damaged)
 	sim.events.EnemyKilled.connect(_on_enemy_killed)
 	sim.events.EnemyBreached.connect(_on_enemy_breached)
 	sim.events.GhostPulse.connect(_on_pulse)
 	sim.events.GhostStruck.connect(_on_ghost_struck)
 	sim.events.ResonanceBurst.connect(_on_resonance_burst)
 	sim.events.GhostStood.connect(_on_stood)
+	sim.events.CrystalCharged.connect(_on_crystal_charged)
 	sim.events.CrystalInserted.connect(_on_crystal_moved)
 	sim.events.CrystalEjected.connect(_on_crystal_moved)
 	sim.events.SwapperWorked.connect(_on_swapper_worked)
@@ -125,12 +179,36 @@ func Sync(dt: float) -> void:
 			e.Sync(sim, _now, dt)
 	_heat.Update(dt)
 	_update_spawn_markers()
+	_update_arcs(dt)
+	_update_pillars(dt)
+	_update_chew_lines()
+	_update_motes()
+	_update_mystery_beacons()
+	_update_observe_gizmos()
 	_link_timer -= dt
 	if _link_timer <= 0.0:
 		_link_timer = 0.1
 		_update_links()
 	if _held_preview != null and _held_preview.visible:
 		_held_preview.rotation.y += dt * 1.8
+	if _avatar != null and _avatar.visible:
+		_avatar.position.y = 0.02 + sin(_now * 2.2) * 0.045
+		if _avatar_ring != null:
+			var pulse := 1.0 + 0.06 * sin(_now * 2.2)
+			_avatar_ring.scale = Vector3(pulse, 1.0, pulse)
+			_avatar_ring_mat.albedo_color = Color(Palette.ACCENT.r, Palette.ACCENT.g, Palette.ACCENT.b,
+				0.28 + 0.10 * (0.5 + 0.5 * sin(_now * 2.2)))
+
+
+## 平视全景里的「主角」：一只会飘的幽灵。visible=false 时整个隐藏。
+func SetAvatar(pos: Vector3, visible: bool, facing: float = 0.0) -> void:
+	if _avatar == null:
+		return
+	_avatar.visible = visible
+	if not visible:
+		return
+	_avatar.position = Vector3(pos.x, 0.02, pos.z)
+	_avatar.rotation.y = facing
 
 
 ## 鼠标悬停格与放置朝向预览。valid=false 时显示为禁用色。
@@ -147,17 +225,167 @@ func SetCursor(cell: Vector2i, facing: int, valid: bool, show_arrow: bool) -> vo
 	var col := Palette.ACCENT if valid else Palette.DANGER
 	_cursor_mat.albedo_color = Color(col.r, col.g, col.b, 0.28 if valid else 0.34)
 
-	var dir := Vector2(1, 0)
-	match posmod(facing, 4):
-		1:
-			dir = Vector2(0, 1)
-		2:
-			dir = Vector2(-1, 0)
-		3:
-			dir = Vector2(0, -1)
-	_arrow.position = Vector3(w.x + dir.x * 0.38, 0.07, w.y + dir.y * 0.38)
+	var dir := _facing_dir(facing)
+	_arrow.position = Vector3(w.x + dir.x * 0.38, 0.08, w.y + dir.y * 0.38)
 	_arrow.rotation.y = atan2(dir.x, dir.y)
-	_arrow_mat.albedo_color = Color(col.r, col.g, col.b, 0.85)
+	_arrow_mat.albedo_color = Color(col.r, col.g, col.b, 0.88)
+
+
+## 放置前（或选中后）的 3D 范围环、顶杆伸出线段、目标接触高亮环。
+## preview 来自 Sim.PreviewPlacement()；传空字典则隐藏（若此时有选中实体则显示选中实体的范围）。
+func SetPlacementPreview(preview: Dictionary, cell: Vector2i, facing: int, valid: bool) -> void:
+	if _range_ring == null:
+		return
+	if preview.is_empty() or not bool(preview.get("valid", false)):
+		if _holo_root != null:
+			_holo_root.visible = false
+		_sync_selection_range()
+		return
+
+	var w := sim.grid.CellToWorld(cell)
+	var kind := String(preview.get("kind", ""))
+	var type_id := String(preview.get("type_id", ""))
+	var radius := float(preview.get("radius", 0.0))
+	var sec_r := float(preview.get("secondary_radius", 0.0))
+	var interference := String(preview.get("interference", ""))
+	var dir := _facing_dir(facing)
+
+	# 3D 放置全息轮廓：放鬼之前就一眼看清身体朝向与翘脚/砸击受力点
+	if _holo_root != null:
+		if kind == Sim.KIND_GHOST and not type_id.is_empty():
+			_holo_root.visible = true
+			_holo_root.position = Vector3(w.x, 0.0, w.y)
+			_holo_root.rotation.y = atan2(dir.x, dir.y)
+			var gdef := GameData.Ghost(type_id)
+			var gkind := String(gdef.get("kind", "tilt"))
+			var gcol := Palette.ACCENT if valid else Palette.DANGER
+			if valid and interference == "clear":
+				gcol = Palette.WARN
+			elif valid and interference == "cancel":
+				gcol = Palette.DANGER
+			_holo_body_mat.albedo_color = Color(gcol.r, gcol.g, gcol.b, 0.34)
+			# 翘脚点（+Z 方向，与 facing 对齐）；接力鬼无需受力点
+			_holo_foot.visible = gkind != SimGhost.KIND_RELAY
+			var fcol := Palette.WARN if gkind == SimGhost.KIND_TOPPLE else Palette.ACCENT
+			if not valid:
+				fcol = Palette.DANGER
+			_holo_foot_mat.albedo_color = Color(fcol.r, fcol.g, fcol.b, 0.78)
+		else:
+			_holo_root.visible = false
+
+	# 顶足 / 长撬：画伸出线段而不是大圆环
+	if kind == Sim.KIND_MECH and radius > 0.0 and radius <= 3.0 and preview.has("min_reach"):
+		_range_ring.visible = false
+		_sec_ring.visible = false
+		var min_r := float(preview.get("min_reach", 0.0))
+		var length := maxf(0.25, radius - min_r)
+		var mid := w + dir * (min_r + length * 0.5)
+		_reach_bar.visible = true
+		_reach_bar.position = Vector3(mid.x, 0.16, mid.y)
+		_reach_bar.rotation.y = atan2(dir.x, dir.y)
+		_reach_bar.scale = Vector3(1.0, 1.0, length)
+		var col_bar := Palette.ACCENT if valid else Palette.DANGER
+		_reach_mat.albedo_color = Color(col_bar.r, col_bar.g, col_bar.b, 0.58)
+	elif radius > 0.2:
+		_reach_bar.visible = false
+		_range_ring.visible = true
+		_range_ring.position = Vector3(w.x, 0.08, w.y)
+		_range_ring.scale = Vector3(radius, 1.0, radius)
+		var col := Palette.ACCENT if valid else Palette.DANGER
+		if valid:
+			if interference == "clear":
+				col = Palette.WARN
+			elif interference == "cancel":
+				col = Palette.DANGER
+		_range_mat.albedo_color = Color(col.r, col.g, col.b, 0.42 if valid else 0.25)
+		if sec_r > 0.2:
+			_sec_ring.visible = true
+			_sec_ring.position = Vector3(w.x, 0.075, w.y)
+			_sec_ring.scale = Vector3(sec_r, 1.0, sec_r)
+			_sec_mat.albedo_color = Color(Palette.CRYSTAL.r, Palette.CRYSTAL.g, Palette.CRYSTAL.b, 0.24)
+		else:
+			_sec_ring.visible = false
+	else:
+		_range_ring.visible = false
+		_sec_ring.visible = false
+		_reach_bar.visible = false
+
+	var targets: Array = preview.get("targets", [])
+	for i in _target_rings.size():
+		var ring: MeshInstance3D = _target_rings[i]
+		if i >= targets.size():
+			ring.visible = false
+			continue
+		var t: Dictionary = targets[i]
+		var tc: Vector2i = t.get("cell", Vector2i(-1, -1))
+		if not sim.grid.InField(tc):
+			ring.visible = false
+			continue
+		var tw := sim.grid.CellToWorld(tc)
+		ring.position = Vector3(tw.x, 0.10, tw.y)
+		ring.visible = true
+		var good := bool(t.get("good", true))
+		var tcol := Palette.ACCENT if good else Palette.WARN
+		(_target_mats[i] as StandardMaterial3D).albedo_color = Color(tcol.r, tcol.g, tcol.b, 0.65)
+
+
+func _sync_selection_range() -> void:
+	for r in _target_rings:
+		(r as MeshInstance3D).visible = false
+	_reach_bar.visible = false
+	_sec_ring.visible = false
+	if _selected_cell.x < 0 or sim == null:
+		_range_ring.visible = false
+		return
+	var entry := sim.CellEntity(_selected_cell)
+	if entry.is_empty():
+		_range_ring.visible = false
+		return
+	var kind := String(entry.get("kind", ""))
+	var id := int(entry.get("id", -1))
+	var w := sim.grid.CellToWorld(_selected_cell)
+	var radius := 0.0
+	var sec_r := 0.0
+	var col := Palette.ACCENT
+	match kind:
+		Sim.KIND_GHOST:
+			var g: SimGhost = sim.ghosts.get(id)
+			if g != null:
+				radius = g.EffRange()
+				col = Color(String(g.def.get("geometry", {}).get("glow", "#79d4ff")))
+		Sim.KIND_MECH:
+			var m: SimMechanism = sim.mechanisms.get(id)
+			if m != null:
+				if m.ModifiesGhosts():
+					radius = m.effect_radius
+					col = Color(String(m.def.get("geometry", {}).get("slot_color", "#5be0c0")))
+				else:
+					var dir := m.PushDir()
+					var length := maxf(0.25, m.reach - m.min_reach)
+					var mid := w + dir * (m.min_reach + length * 0.5)
+					_reach_bar.visible = true
+					_reach_bar.position = Vector3(mid.x, 0.16, mid.y)
+					_reach_bar.rotation.y = atan2(dir.x, dir.y)
+					_reach_bar.scale = Vector3(1.0, 1.0, length)
+					_reach_mat.albedo_color = Color(Palette.MECH.r, Palette.MECH.g, Palette.MECH.b, 0.55)
+		Sim.KIND_SWAPPER:
+			var s: SimSwapper = sim.swappers.get(id)
+			if s != null:
+				radius = s.service_radius
+				sec_r = s.crystal_radius
+				col = Palette.CRYSTAL
+	if radius > 0.2:
+		_range_ring.visible = true
+		_range_ring.position = Vector3(w.x, 0.08, w.y)
+		_range_ring.scale = Vector3(radius, 1.0, radius)
+		_range_mat.albedo_color = Color(col.r, col.g, col.b, 0.34)
+	else:
+		_range_ring.visible = false
+	if sec_r > 0.2:
+		_sec_ring.visible = true
+		_sec_ring.position = Vector3(w.x, 0.075, w.y)
+		_sec_ring.scale = Vector3(sec_r, 1.0, sec_r)
+		_sec_mat.albedo_color = Color(Palette.WARN.r, Palette.WARN.g, Palette.WARN.b, 0.20)
 
 
 # ---------------------------------------------------------------------------
@@ -165,7 +393,7 @@ func SetCursor(cell: Vector2i, facing: int, valid: bool, show_arrow: bool) -> vo
 func _build_ground() -> void:
 	var ground := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(48, 48)
+	plane.size = Vector2(64, 64)
 	ground.mesh = plane
 	var shader := Shader.new()
 	shader.code = GROUND_SHADER
@@ -178,6 +406,423 @@ func _build_ground() -> void:
 	add_child(ground)
 
 
+## 工场外围的阴间建筑剪影与微光灯柱（纯氛围，完全在场地之外，不遮挡机关）。
+func _build_atmosphere() -> void:
+	var half_x := float(sim.grid.width) * 0.5 * sim.grid.cell_size + 2.2
+	var half_z := float(sim.grid.height) * 0.5 * sim.grid.cell_size + 2.2
+	var pillar_mat := Palette.Solid(Color(0.055, 0.085, 0.115), 0.35, 0.72)
+	var cap_mat := Palette.Solid(Color(0.09, 0.14, 0.19), 0.5, 0.5)
+	var lamp_mat := Palette.Glow(Color(0.28, 0.80, 0.76), 1.45)
+
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			var px: float = float(sx) * half_x
+			var pz: float = float(sz) * half_z
+			var pylon := Node3D.new()
+			pylon.position = Vector3(px, 0.0, pz)
+			add_child(pylon)
+
+			var shaft := MeshInstance3D.new()
+			var sm := BoxMesh.new()
+			sm.size = Vector3(0.55, 2.8, 0.55)
+			shaft.mesh = sm
+			shaft.position = Vector3(0, 1.4, 0)
+			shaft.material_override = pillar_mat
+			shaft.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			pylon.add_child(shaft)
+
+			var cap := MeshInstance3D.new()
+			var cm := BoxMesh.new()
+			cm.size = Vector3(0.80, 0.22, 0.80)
+			cap.mesh = cm
+			cap.position = Vector3(0, 2.9, 0)
+			cap.material_override = cap_mat
+			cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			pylon.add_child(cap)
+
+			var lamp := MeshInstance3D.new()
+			var lm := SphereMesh.new()
+			lm.radius = 0.18
+			lm.height = 0.36
+			lm.radial_segments = 10
+			lm.rings = 5
+			lamp.mesh = lm
+			lamp.position = Vector3(0, 3.35, 0)
+			lamp.material_override = lamp_mat
+			lamp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			pylon.add_child(lamp)
+
+	# 漂浮的工场微光浮尘（16 颗轻量节点，低能耗营造空间深度）
+	_motes.clear()
+	var mote_mesh := SphereMesh.new()
+	mote_mesh.radius = 0.045
+	mote_mesh.height = 0.09
+	mote_mesh.radial_segments = 6
+	mote_mesh.rings = 3
+	var mote_mat := Palette.Additive(Color(0.45, 0.88, 0.84), 0.32)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42071
+	for i in 16:
+		var m := MeshInstance3D.new()
+		m.mesh = mote_mesh
+		m.material_override = mote_mat
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var bx := rng.randf_range(-half_x, half_x)
+		var by := rng.randf_range(0.6, 3.4)
+		var bz := rng.randf_range(-half_z, half_z)
+		m.position = Vector3(bx, by, bz)
+		add_child(m)
+		_motes.append({
+			"node": m,
+			"base": Vector3(bx, by, bz),
+			"phase": rng.randf_range(0.0, TAU),
+			"speed": rng.randf_range(0.4, 1.0),
+		})
+
+
+func _update_motes() -> void:
+	for item in _motes:
+		var n: MeshInstance3D = item["node"]
+		var b: Vector3 = item["base"]
+		var ph: float = item["phase"]
+		var sp: float = item["speed"]
+		n.position = b + Vector3(sin(_now * sp + ph) * 0.35, cos(_now * sp * 0.8 + ph) * 0.22, cos(_now * sp * 0.6 + ph) * 0.35)
+
+
+## 绑定工场手记，用于在未破译的新鬼头顶显示探索「？」标记。
+func SetCodex(codex_ref: Codex) -> void:
+	_codex = codex_ref
+
+
+## 破译新鬼规律时在对应世界坐标播放金色悟道光柱与双层脉冲环。
+func PlayDiscoveryBurst(pos: Vector2) -> void:
+	_play_ring(pos, 3.6, Palette.WARN, 0.75)
+	_play_ring(pos, 2.0, Palette.ACCENT, 0.50)
+	_play_pillar(pos, Palette.WARN, 0.65)
+
+
+## 拖拽挪位时的 3D 起点环与引导连线。from_cell 无效时隐藏。
+func SetDragPreview(from_cell: Vector2i, to_cell: Vector2i, valid: bool) -> void:
+	if _drag_line == null or _drag_origin_ring == null:
+		return
+	if from_cell.x < 0 or to_cell.x < 0 or from_cell == to_cell or not sim.grid.InField(to_cell):
+		_drag_line.visible = false
+		_drag_origin_ring.visible = false
+		return
+	var a := sim.grid.CellToWorld(from_cell)
+	var b := sim.grid.CellToWorld(to_cell)
+	var d := b - a
+	var mid := (a + b) * 0.5
+	var col := Palette.ACCENT if valid else Palette.DANGER
+	_drag_origin_ring.position = Vector3(a.x, 0.08, a.y)
+	_drag_origin_ring.visible = true
+	_drag_line.position = Vector3(mid.x, 0.14, mid.y)
+	_drag_line.rotation.y = atan2(-d.y, d.x)
+	_drag_line.scale = Vector3(maxf(0.15, d.length()), 1.0, 1.0)
+	_drag_line_mat.albedo_color = Color(col.r, col.g, col.b, 0.75)
+	_drag_line.visible = true
+
+
+func _build_preview_helpers() -> void:
+	_range_ring = MeshInstance3D.new()
+	_range_ring.mesh = _ring_mesh(0.96, 1.0, 56)
+	_range_mat = Palette.Additive(Palette.ACCENT, 0.38)
+	_range_ring.material_override = _range_mat
+	_range_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_range_ring.visible = false
+	add_child(_range_ring)
+
+	_sec_ring = MeshInstance3D.new()
+	_sec_ring.mesh = _ring_mesh(0.975, 1.0, 48)
+	_sec_mat = Palette.Additive(Palette.CRYSTAL, 0.24)
+	_sec_ring.material_override = _sec_mat
+	_sec_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_sec_ring.visible = false
+	add_child(_sec_ring)
+
+	_reach_bar = MeshInstance3D.new()
+	var rb := BoxMesh.new()
+	rb.size = Vector3(0.22, 0.04, 1.0)
+	_reach_bar.mesh = rb
+	_reach_mat = Palette.Additive(Palette.ACCENT, 0.55)
+	_reach_bar.material_override = _reach_mat
+	_reach_bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_reach_bar.visible = false
+	add_child(_reach_bar)
+
+	# 3D 鬼放置全息轮廓 + 翘脚/方向指示球
+	_holo_root = Node3D.new()
+	_holo_root.visible = false
+	add_child(_holo_root)
+	_holo_body = MeshInstance3D.new()
+	var hbm := BoxMesh.new()
+	hbm.size = Vector3(0.46, 0.92, 0.36)
+	_holo_body.mesh = hbm
+	_holo_body_mat = Palette.Additive(Palette.ACCENT, 0.34)
+	_holo_body.material_override = _holo_body_mat
+	_holo_body.position = Vector3(0.0, 0.50, 0.0)
+	_holo_body.rotation.x = 0.32
+	_holo_body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_holo_root.add_child(_holo_body)
+
+	_holo_foot = MeshInstance3D.new()
+	var hfm := SphereMesh.new()
+	hfm.radius = 0.14
+	hfm.height = 0.28
+	hfm.radial_segments = 10
+	hfm.rings = 5
+	_holo_foot.mesh = hfm
+	_holo_foot_mat = Palette.Additive(Palette.ACCENT, 0.78)
+	_holo_foot.material_override = _holo_foot_mat
+	_holo_foot.position = Vector3(0.0, 0.18, 0.42)
+	_holo_foot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_holo_root.add_child(_holo_foot)
+
+	# 拖拽引导线与起点环
+	_drag_line = MeshInstance3D.new()
+	var dlm := BoxMesh.new()
+	dlm.size = Vector3(1.0, 0.05, 0.08)
+	_drag_line.mesh = dlm
+	_drag_line_mat = Palette.Additive(Palette.ACCENT, 0.75)
+	_drag_line.material_override = _drag_line_mat
+	_drag_line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_drag_line.visible = false
+	add_child(_drag_line)
+
+	_drag_origin_ring = MeshInstance3D.new()
+	_drag_origin_ring.mesh = _ring_mesh(0.32, 0.44, 24)
+	_drag_origin_ring.material_override = Palette.Additive(Palette.MUTED, 0.55)
+	_drag_origin_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_drag_origin_ring.visible = false
+	add_child(_drag_origin_ring)
+
+	# 第一人称近距物理观察指示器（实时标出鬼的翘脚受力点 / 身体点 / 倾斜方向 / 机关触头 + 3D 标签）
+	_obs_foot = MeshInstance3D.new()
+	var ofm := SphereMesh.new()
+	ofm.radius = 0.21
+	ofm.height = 0.42
+	ofm.radial_segments = 14
+	ofm.rings = 8
+	_obs_foot.mesh = ofm
+	_obs_foot_mat = Palette.Additive(Palette.ACCENT, 0.62)
+	_obs_foot_mat.render_priority = 2
+	_obs_foot.material_override = _obs_foot_mat
+	_obs_foot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_obs_foot.visible = false
+	add_child(_obs_foot)
+
+	_obs_body = MeshInstance3D.new()
+	_obs_body.mesh = _ring_mesh(0.28, 0.36, 28)
+	_obs_body_mat = Palette.Additive(Palette.WARN, 0.70)
+	_obs_body.material_override = _obs_body_mat
+	_obs_body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_obs_body.visible = false
+	add_child(_obs_body)
+
+	_obs_vec = MeshInstance3D.new()
+	var ovm := BoxMesh.new()
+	ovm.size = Vector3(0.10, 0.055, 1.0)
+	_obs_vec.mesh = ovm
+	_obs_vec_mat = Palette.Glow(Palette.ACCENT, 2.0)
+	_obs_vec.material_override = _obs_vec_mat
+	_obs_vec.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_obs_vec.visible = false
+	add_child(_obs_vec)
+
+	_obs_head = MeshInstance3D.new()
+	var ohm := SphereMesh.new()
+	ohm.radius = 0.20
+	ohm.height = 0.40
+	ohm.radial_segments = 14
+	ohm.rings = 8
+	_obs_head.mesh = ohm
+	_obs_head_mat = Palette.Additive(Palette.ACCENT, 0.72)
+	_obs_head_mat.render_priority = 2
+	_obs_head.material_override = _obs_head_mat
+	_obs_head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_obs_head.visible = false
+	add_child(_obs_head)
+
+	_obs_label = Label3D.new()
+	_obs_label.text = ""
+	_obs_label.font_size = 34
+	_obs_label.pixel_size = 0.0024
+	_obs_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_obs_label.modulate = Palette.ACCENT
+	_obs_label.outline_modulate = Color(0.01, 0.025, 0.04, 0.96)
+	_obs_label.outline_size = 8
+	_obs_label.no_depth_test = true
+	_obs_label.visible = false
+	add_child(_obs_label)
+
+	_target_rings.clear()
+	_target_mats.clear()
+	for i in 6:
+		var tr := MeshInstance3D.new()
+		tr.mesh = _ring_mesh(0.36, 0.48, 28)
+		var tm := Palette.Additive(Palette.ACCENT, 0.6)
+		tr.material_override = tm
+		tr.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		tr.visible = false
+		add_child(tr)
+		_target_rings.append(tr)
+		_target_mats.append(tm)
+
+
+## 第一人称凝视观察某个格子上的鬼或机关，在 3D 实体上直接亮出物理受力点与作用方向。
+func SetObserveCell(cell: Vector2i) -> void:
+	_obs_cell = cell
+	_update_observe_gizmos()
+
+
+func _hide_observe_gizmos() -> void:
+	if _obs_foot != null:
+		_obs_foot.visible = false
+	if _obs_body != null:
+		_obs_body.visible = false
+	if _obs_vec != null:
+		_obs_vec.visible = false
+	if _obs_head != null:
+		_obs_head.visible = false
+	if _obs_label != null:
+		_obs_label.visible = false
+
+
+func _update_observe_gizmos() -> void:
+	if _obs_foot == null or sim == null:
+		return
+	if _obs_cell.x < 0 or not sim.grid.InField(_obs_cell):
+		_hide_observe_gizmos()
+		return
+	var entry := sim.CellEntity(_obs_cell)
+	if entry.is_empty():
+		_hide_observe_gizmos()
+		return
+	var kind := String(entry.get("kind", ""))
+	var eid := int(entry.get("id", -1))
+	var pulse := 1.0 + 0.14 * sin(_now * 6.0)
+	match kind:
+		Sim.KIND_GHOST:
+			var g: SimGhost = sim.ghosts.get(eid)
+			if g == null:
+				_hide_observe_gizmos()
+				return
+			_obs_head.visible = false
+			if g.IsRelay():
+				_obs_foot.visible = false
+				_obs_vec.visible = false
+				_obs_body.visible = true
+				_obs_body.position = Vector3(g.base.x, 0.14, g.base.y)
+				_obs_body.scale = Vector3(pulse * 1.4, 1.0, pulse * 1.4)
+				_obs_body_mat.albedo_color = Color(0.72, 0.62, 1.0, 0.72)
+				_obs_label.visible = true
+				_obs_label.position = Vector3(g.base.x, 1.28, g.base.y)
+				_obs_label.text = "脉冲感应体" if _codex == null or _codex.IsGhostDiscovered(g.type_id) else "？ 试着让脉冲扫过它"
+				_obs_label.modulate = Color(0.78, 0.68, 1.0)
+				return
+			# 翘脚点（受力点）与身体点 + 倾斜/砸击方向线
+			var fw := g.FootWorld()
+			var bw := g.BodyWorld()
+			var dir := g.LeanDir()
+			var is_myst := _codex != null and not _codex.IsGhostDiscovered(g.type_id)
+			_obs_foot.visible = not g.IsOscillate()
+			_obs_foot.position = Vector3(fw.x, 0.24, fw.y)
+			_obs_foot.scale = Vector3.ONE * pulse
+			var fcol := Palette.WARN if g.IsTopple() else Palette.ACCENT
+			_obs_foot_mat.albedo_color = Color(fcol.r, fcol.g, fcol.b, 0.66)
+
+			_obs_body.visible = true
+			_obs_body.position = Vector3(bw.x, 0.46, bw.y)
+			_obs_body.scale = Vector3.ONE * (0.96 + 0.08 * sin(_now * 4.0))
+			_obs_body_mat.albedo_color = Color(Palette.WARN.r, Palette.WARN.g, Palette.WARN.b, 0.56)
+
+			var vlen := 0.84 if g.IsTopple() else 0.62
+			var mid := g.base + dir * (vlen * 0.5)
+			_obs_vec.visible = true
+			_obs_vec.position = Vector3(mid.x, 0.26, mid.y)
+			_obs_vec.rotation.y = atan2(dir.x, dir.y)
+			_obs_vec.scale = Vector3(1.0, 1.0, vlen)
+			var vcol := Palette.WARN if g.IsTopple() else Palette.ACCENT
+			_obs_vec_mat.albedo_color = vcol
+			_obs_vec_mat.emission = vcol
+
+			_obs_label.visible = true
+			if g.IsOscillate():
+				_obs_label.position = Vector3(g.base.x, 1.32, g.base.y)
+				_obs_label.text = "？ 观察受击摆动" if is_myst else "摆锤 · 需外力砸动"
+				_obs_label.modulate = Palette.WARN
+			elif g.IsTopple():
+				_obs_label.position = Vector3(bw.x, 1.32, bw.y)
+				_obs_label.text = "？ 推倒试试" if is_myst else "推身砸击 →"
+				_obs_label.modulate = Palette.WARN
+			else:
+				_obs_label.position = Vector3(fw.x, 0.66, fw.y)
+				_obs_label.text = "？ 受力点" if is_myst else ("已立正 ✓" if g.standing else "脚部受力点")
+				_obs_label.modulate = Palette.ACCENT
+		Sim.KIND_MECH:
+			var m: SimMechanism = sim.mechanisms.get(eid)
+			if m == null:
+				_hide_observe_gizmos()
+				return
+			_obs_foot.visible = false
+			_obs_body.visible = false
+			if m.ModifiesGhosts():
+				_obs_vec.visible = false
+				_obs_head.visible = true
+				_obs_head.position = Vector3(m.base.x, 0.52, m.base.y)
+				_obs_head.scale = Vector3.ONE * (pulse * 1.1)
+				_obs_head_mat.albedo_color = Color(Palette.CRYSTAL.r, Palette.CRYSTAL.g, Palette.CRYSTAL.b, 0.65)
+				_obs_label.visible = true
+				_obs_label.position = Vector3(m.base.x, 1.08, m.base.y)
+				_obs_label.text = "场域改写中" if m.pushing else "缺电（拖晶入槽）"
+				_obs_label.modulate = Palette.CRYSTAL if m.pushing else Palette.WARN
+			else:
+				var dir := m.PushDir()
+				var head := m.HeadWorld()
+				var length := maxf(0.25, m.reach - m.min_reach)
+				var mid := m.base + dir * (m.min_reach + length * 0.5)
+				var pv := sim.PreviewPlacement(Sim.KIND_MECH, m.type_id, m.cell, m.facing)
+				var col := Palette.ACCENT
+				var diag_tag := "推头 · 对空"
+				var targets: Array = pv.get("targets", [])
+				if targets.is_empty():
+					col = Palette.MUTED
+					diag_tag = "推头 · 未顶到鬼"
+				elif not bool(targets[0].get("good", true)):
+					col = Palette.DANGER
+					diag_tag = "推身会倒！"
+				elif m.pushing:
+					col = Palette.ACCENT
+					diag_tag = "发力顶脚 ✓"
+				else:
+					col = Palette.WARN
+					diag_tag = "槽内晶已耗尽 · 需换晶" if m.crystal_id >= 0 else "对准脚部 · 待插晶"
+				_obs_vec.visible = true
+				_obs_vec.position = Vector3(mid.x, 0.30, mid.y)
+				_obs_vec.rotation.y = atan2(dir.x, dir.y)
+				_obs_vec.scale = Vector3(1.25, 1.0, length)
+				_obs_vec_mat.albedo_color = col
+				_obs_vec_mat.emission = col
+				_obs_head.visible = true
+				_obs_head.position = Vector3(head.x, 0.30, head.y)
+				_obs_head.scale = Vector3.ONE * pulse
+				_obs_head_mat.albedo_color = Color(col.r, col.g, col.b, 0.72)
+				_obs_label.visible = true
+				_obs_label.position = Vector3(head.x, 0.78, head.y)
+				_obs_label.text = diag_tag
+				_obs_label.modulate = col
+		_:
+			_obs_foot.visible = false
+			_obs_vec.visible = false
+			_obs_head.visible = false
+			_obs_label.visible = false
+			var w := sim.grid.CellToWorld(_obs_cell)
+			_obs_body.visible = true
+			_obs_body.position = Vector3(w.x, 0.12, w.y)
+			_obs_body.scale = Vector3(pulse * 1.15, 1.0, pulse * 1.15)
+			_obs_body_mat.albedo_color = Color(Palette.CRYSTAL.r, Palette.CRYSTAL.g, Palette.CRYSTAL.b, 0.55)
+
+
 func _build_bounds() -> void:
 	for n in _bounds_nodes:
 		if is_instance_valid(n):
@@ -188,8 +833,8 @@ func _build_bounds() -> void:
 	var max_w := sim.grid.CellToWorld(r.position + r.size - Vector2i.ONE) + Vector2(0.5, 0.5) * sim.grid.cell_size
 	var mid := (min_w + max_w) * 0.5
 	var span := max_w - min_w
-	var mat := Palette.Additive(Palette.ACCENT, 0.32)
-	var thick := 0.045
+	var mat := Palette.Additive(Palette.ACCENT, 0.34)
+	var thick := 0.048
 	_bounds_nodes.append(_add_bar(Vector3(mid.x, 0.06, min_w.y), Vector3(span.x + thick, 0.02, thick), mat))
 	_bounds_nodes.append(_add_bar(Vector3(mid.x, 0.06, max_w.y), Vector3(span.x + thick, 0.02, thick), mat))
 	_bounds_nodes.append(_add_bar(Vector3(min_w.x, 0.06, mid.y), Vector3(thick, 0.02, span.y + thick), mat))
@@ -199,6 +844,9 @@ func _build_bounds() -> void:
 func _on_territory_expanded(_rect: Rect2i, _annexed: int) -> void:
 	_build_bounds()
 	_rebuild_outlaw_rings()
+	_play_ring(Vector2.ZERO, float(maxi(sim.grid.build_rect.size.x, sim.grid.build_rect.size.y)) * 0.65, Palette.ACCENT, 0.9)
+	if _heat != null:
+		_heat.RefreshNow()
 
 
 ## 领地外的造物脚下打一圈红环：扩张的代价要看得见。
@@ -221,7 +869,6 @@ func _rebuild_outlaw_rings() -> void:
 
 
 func _build_center() -> void:
-	# 平环：贴地的红色圆环，比圆环体更稳、也不会被地面/热力图裁掉
 	var ring := MeshInstance3D.new()
 	ring.mesh = _ring_mesh(maxf(0.1, sim.center_radius - 0.14), sim.center_radius, 72)
 	ring.position = Vector3(0, 0.1, 0)
@@ -231,7 +878,14 @@ func _build_center() -> void:
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(ring)
 
-	# 内圈一圈短刻线，读作「保护区域」而不是一块色块
+	# 内护符环：更细腻地表达「中央圣域」
+	var inner := MeshInstance3D.new()
+	inner.mesh = _ring_mesh(maxf(0.08, sim.center_radius * 0.54), maxf(0.12, sim.center_radius * 0.58), 48)
+	inner.position = Vector3(0, 0.095, 0)
+	inner.material_override = Palette.Additive(Palette.DANGER, 0.24)
+	inner.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(inner)
+
 	for i in 8:
 		var a := TAU * float(i) / 8.0
 		var tick := MeshInstance3D.new()
@@ -265,7 +919,6 @@ func ShowCellMarker(cell: Vector2i, color: Color) -> void:
 	_tut_marker_t = 0.0
 
 
-## 隐藏引导标记。
 func HideCellMarker() -> void:
 	if _tut_marker != null:
 		_tut_marker.visible = false
@@ -280,26 +933,98 @@ func _build_select_marker() -> void:
 	add_child(_select_marker)
 
 
-## 选中某个格子上的实体：脚下打一个脉动青环。
+## 选中某个格子上的实体：脚下打一个脉动青环并亮出射程 / 服务半径。
 func SetSelection(cell: Vector2i) -> void:
+	_selected_cell = cell
 	if _select_marker == null:
 		return
 	if cell.x < 0 or cell.y < 0:
 		_select_marker.visible = false
+		_sync_selection_range()
 		return
 	var w := sim.grid.CellToWorld(cell)
 	_select_marker.position = Vector3(w.x, 0.07, w.y)
 	_select_marker.visible = true
 	_select_t = 0.0
+	_sync_selection_range()
 
 
 func ClearSelection() -> void:
+	_selected_cell = Vector2i(-999, -999)
 	if _select_marker != null:
 		_select_marker.visible = false
+	_sync_selection_range()
 
 
-## 手持鬼晶的落点预览：一个半透明的水晶悬在鼠标下的格子上。
-## 它挂在世界里而不是相机前，所以不会和 HUD 打架。
+func _build_avatar() -> void:
+	_avatar = Node3D.new()
+	_avatar.name = "GhostAvatar"
+	_avatar.visible = false
+	add_child(_avatar)
+
+	var body := MeshInstance3D.new()
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.34
+	sphere.height = 0.78
+	sphere.radial_segments = 20
+	sphere.rings = 12
+	body.mesh = sphere
+	body.position.y = 0.62
+	body.material_override = Palette.Glow(Color(0.70, 0.92, 1.0), 1.15)
+	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_avatar.add_child(body)
+
+	var tail := MeshInstance3D.new()
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.32
+	cone.bottom_radius = 0.05
+	cone.height = 0.66
+	cone.radial_segments = 16
+	tail.mesh = cone
+	tail.position.y = 0.08
+	tail.material_override = Palette.Glow(Color(0.56, 0.84, 1.0), 0.9)
+	tail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_avatar.add_child(tail)
+
+	for ex in [-0.12, 0.12]:
+		var eye := MeshInstance3D.new()
+		var eye_mesh := SphereMesh.new()
+		eye_mesh.radius = 0.052
+		eye_mesh.height = 0.104
+		eye.mesh = eye_mesh
+		eye.position = Vector3(float(ex), 0.70, 0.28)
+		eye.material_override = Palette.Solid(Color(0.02, 0.05, 0.07), 0.0, 0.4)
+		eye.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_avatar.add_child(eye)
+
+	_avatar_ring = MeshInstance3D.new()
+	_avatar_ring.mesh = _ring_mesh(0.44, 0.56, 32)
+	_avatar_ring_mat = Palette.Additive(Palette.ACCENT, 0.34)
+	_avatar_ring.material_override = _avatar_ring_mat
+	_avatar_ring.position.y = 0.03
+	_avatar_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_avatar.add_child(_avatar_ring)
+
+	var glow := OmniLight3D.new()
+	glow.light_color = Color(0.55, 0.9, 1.0)
+	glow.light_energy = 0.55
+	glow.omni_range = 3.2
+	glow.position.y = 0.9
+	_avatar.add_child(glow)
+
+	var tag := Label3D.new()
+	tag.text = "主角"
+	tag.font_size = 48
+	tag.pixel_size = 0.008
+	tag.position.y = 1.55
+	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	tag.modulate = Color(0.72, 0.94, 1.0, 0.9)
+	tag.outline_modulate = Color(0.01, 0.03, 0.05, 0.9)
+	tag.outline_size = 10
+	tag.no_depth_test = true
+	_avatar.add_child(tag)
+
+
 func _build_held_preview() -> void:
 	_held_preview = MeshInstance3D.new()
 	var mesh := SphereMesh.new()
@@ -370,8 +1095,143 @@ func _ensure_link_node(index: int) -> MeshInstance3D:
 	return _link_nodes[index]
 
 
+## 能量传递短光束（鬼 → 晶充能 / 搬运手 → 机关）。
+func _play_arc(from_pos: Vector2, to_pos: Vector2, color: Color, dur: float = 0.32, y: float = 0.45) -> void:
+	var slot: Dictionary = {}
+	for item in _arcs:
+		if float(item["life"]) <= 0.0:
+			slot = item
+			break
+	if slot.is_empty():
+		if _arcs.size() >= 18:
+			return
+		var node := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = Vector3(1.0, 0.055, 0.055)
+		node.mesh = box
+		var mat := Palette.Additive(color, 0.8)
+		node.material_override = mat
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(node)
+		slot = {"node": node, "mat": mat, "life": 0.0, "dur": dur, "col": color}
+		_arcs.append(slot)
+	var d := to_pos - from_pos
+	var dist := d.length()
+	if dist < 0.08:
+		return
+	var mid := (from_pos + to_pos) * 0.5
+	var n: MeshInstance3D = slot["node"]
+	n.position = Vector3(mid.x, y, mid.y)
+	n.rotation.y = atan2(-d.y, d.x)
+	n.scale = Vector3(dist, 1.0, 1.0)
+	n.visible = true
+	slot["life"] = dur
+	slot["dur"] = dur
+	slot["col"] = color
+	(slot["mat"] as StandardMaterial3D).albedo_color = Color(color.r, color.g, color.b, 0.85)
+
+
+func _update_arcs(dt: float) -> void:
+	for item in _arcs:
+		var life := float(item["life"])
+		if life <= 0.0:
+			continue
+		life -= dt
+		item["life"] = life
+		var n: MeshInstance3D = item["node"]
+		if life <= 0.0:
+			n.visible = false
+		else:
+			var t := clampf(life / maxf(0.01, float(item["dur"])), 0.0, 1.0)
+			var c: Color = item["col"]
+			(item["mat"] as StandardMaterial3D).albedo_color = Color(c.r, c.g, c.b, t * 0.85)
+
+
+## 越线抹杀时的金色垂直光柱（一拱全爆的瞬时视觉重击）。
+func _play_pillar(pos: Vector2, color: Color, dur: float = 0.42) -> void:
+	var slot: Dictionary = {}
+	for item in _pillars:
+		if float(item["life"]) <= 0.0:
+			slot = item
+			break
+	if slot.is_empty():
+		if _pillars.size() >= 10:
+			return
+		var node := MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 0.16
+		cyl.bottom_radius = 0.34
+		cyl.height = 4.6
+		cyl.radial_segments = 14
+		node.mesh = cyl
+		var mat := Palette.Additive(color, 0.7)
+		node.material_override = mat
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(node)
+		slot = {"node": node, "mat": mat, "life": 0.0, "dur": dur, "col": color}
+		_pillars.append(slot)
+	var n: MeshInstance3D = slot["node"]
+	n.position = Vector3(pos.x, 2.3, pos.y)
+	n.scale = Vector3.ONE
+	n.visible = true
+	slot["life"] = dur
+	slot["dur"] = dur
+	slot["col"] = color
+	(slot["mat"] as StandardMaterial3D).albedo_color = Color(color.r, color.g, color.b, 0.72)
+
+
+func _update_pillars(dt: float) -> void:
+	for item in _pillars:
+		var life := float(item["life"])
+		if life <= 0.0:
+			continue
+		life -= dt
+		item["life"] = life
+		var n: MeshInstance3D = item["node"]
+		if life <= 0.0:
+			n.visible = false
+		else:
+			var t := clampf(life / maxf(0.01, float(item["dur"])), 0.0, 1.0)
+			var c: Color = item["col"]
+			n.scale = Vector3(1.0 + (1.0 - t) * 0.9, 0.6 + t * 0.6, 1.0 + (1.0 - t) * 0.9)
+			(item["mat"] as StandardMaterial3D).albedo_color = Color(c.r, c.g, c.b, t * 0.72)
+
+
+## 魅正在啃食越界造物时画一条红色咬合线。
+func _update_chew_lines() -> void:
+	var active := 0
+	for eid in sim.enemies:
+		var e: SimEnemy = sim.enemies[eid]
+		if e.chew_cell.x < 0 or e.attack_timer <= 0.0:
+			continue
+		while _chew_lines.size() <= active:
+			var line := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = Vector3(1.0, 0.07, 0.07)
+			line.mesh = bm
+			line.material_override = Palette.Glow(Palette.DANGER, 2.2)
+			line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(line)
+			_chew_lines.append(line)
+		var tp := sim.grid.CellToWorld(e.chew_cell)
+		var d := tp - e.pos
+		var mid := (tp + e.pos) * 0.5
+		var n: MeshInstance3D = _chew_lines[active]
+		n.position = Vector3(mid.x, 0.42, mid.y)
+		n.rotation.y = atan2(-d.y, d.x)
+		n.scale = Vector3(maxf(0.15, d.length()), 1.0, 1.0)
+		n.visible = true
+		active += 1
+	for i in range(active, _chew_lines.size()):
+		(_chew_lines[i] as MeshInstance3D).visible = false
+
+
 func _on_ghost_struck(_striker_id: int, _target_id: int, pos: Vector2, helps: bool) -> void:
-	_play_ring(pos, 1.5, Palette.ACCENT if helps else Palette.WARN, 0.35)
+	_play_ring(pos, 1.65, Palette.ACCENT if helps else Palette.WARN, 0.38)
+
+
+func _on_crystal_charged(_ghost_id: int, _crystal_id: int, from_pos: Vector2, to_pos: Vector2, _amount: float) -> void:
+	_play_arc(from_pos, to_pos, Palette.CRYSTAL, 0.34, 0.52)
 
 
 func _process(delta: float) -> void:
@@ -410,7 +1270,6 @@ func _add_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> void:
 
 
 func _build_spawn_markers() -> void:
-	# 准备阶段的「下一波来向」信标：柱子 + 顶端光球，按甲/普通变色。
 	for i in 8:
 		var mat := Palette.Additive(Palette.DANGER, 0.3)
 		var pillar := MeshInstance3D.new()
@@ -442,7 +1301,7 @@ func _update_spawn_markers() -> void:
 		for grp in wave.get("groups", []):
 			specs.append_array(_marker_specs(grp))
 	var shown := mini(specs.size(), _markers.size())
-	var pulse := 0.20 + 0.14 * sin(_now * 3.2)
+	var pulse := 0.22 + 0.16 * sin(_now * 3.4)
 	for i in _markers.size():
 		var marker: MeshInstance3D = _markers[i]
 		if i >= shown:
@@ -450,7 +1309,7 @@ func _update_spawn_markers() -> void:
 			continue
 		var spec: Dictionary = specs[i]
 		var angle: float = spec["angle"]
-		var radius := minf(sim.spawn_radius, 6.7)
+		var radius := minf(sim.spawn_radius, maxf(6.7, sim.grid.FieldRadius() * 0.72))
 		marker.position = Vector3(cos(angle) * radius, 0.5, sin(angle) * radius)
 		marker.visible = true
 		var is_boss := bool(spec.get("boss", false))
@@ -494,9 +1353,9 @@ func _build_cursor() -> void:
 
 	_arrow = MeshInstance3D.new()
 	var box := BoxMesh.new()
-	box.size = Vector3(0.10, 0.02, 0.30)
+	box.size = Vector3(0.14, 0.03, 0.34)
 	_arrow.mesh = box
-	_arrow_mat = Palette.Additive(Palette.ACCENT, 0.85)
+	_arrow_mat = Palette.Additive(Palette.ACCENT, 0.88)
 	_arrow.material_override = _arrow_mat
 	_arrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_arrow.visible = false
@@ -515,70 +1374,173 @@ func _add_bar(pos: Vector3, size: Vector3, mat: Material) -> MeshInstance3D:
 	return bar
 
 
+func _facing_dir(facing: int) -> Vector2:
+	match posmod(facing, 4):
+		0:
+			return Vector2(1, 0)
+		1:
+			return Vector2(0, 1)
+		2:
+			return Vector2(-1, 0)
+	return Vector2(0, -1)
+
+
+# ---------------------------------------------------------------------------
+# 实体视图同步：WorldRestored 走全量重建，常规建造 / 拆 / 挪 / 换晶走增量对账，
+# 绝不销毁存活节点，更绝不触碰 _enemy_nodes（避免切晶/建造导致敌人闪烁重播）。
 # ---------------------------------------------------------------------------
 
 func _rebuild_all() -> void:
-	for dict in [_ghost_nodes, _mech_nodes, _crystal_nodes, _swapper_nodes, _belt_nodes, _enemy_nodes]:
+	for dict in [_ghost_nodes, _mech_nodes, _crystal_nodes, _swapper_nodes, _belt_nodes, _enemy_nodes, _mystery_nodes]:
 		for id in dict:
 			var n = dict[id]
 			if is_instance_valid(n):
 				n.queue_free()
 		dict.clear()
+	_dmg_flash_gate.clear()
 
-	for id in sim.ghosts:
-		var gv := GhostView.new()
-		gv.Bind(sim, id)
-		add_child(gv)
-		_ghost_nodes[id] = gv
-	for id in sim.mechanisms:
-		var mv := MechanismView.new()
-		mv.Bind(sim, id)
-		add_child(mv)
-		_mech_nodes[id] = mv
-	for id in sim.belts:
-		var bv := BeltView.new()
-		bv.Bind(sim, id)
-		add_child(bv)
-		_belt_nodes[id] = bv
-	for id in sim.crystals:
-		var cv := CrystalView.new()
-		cv.Bind(sim, id)
-		add_child(cv)
-		_crystal_nodes[id] = cv
-	for id in sim.swappers:
-		var sv := SwapperView.new()
-		sv.Bind(sim, id)
-		add_child(sv)
-		_swapper_nodes[id] = sv
+	_reconcile_entities()
 	for id in sim.enemies:
 		var ev := EnemyView.new()
 		ev.Bind(sim, id)
 		add_child(ev)
 		_enemy_nodes[id] = ev
+
+
+## 增量对账静态与物流实体：只新增缺失 ID、释放已删除 ID，保持已有节点与全部敌人节点原封不动。
+func _reconcile_entities() -> void:
+	_reconcile_dict(sim.ghosts, _ghost_nodes, func(id: int):
+		var gv := GhostView.new()
+		gv.Bind(sim, id)
+		return gv)
+	_reconcile_dict(sim.mechanisms, _mech_nodes, func(id: int):
+		var mv := MechanismView.new()
+		mv.Bind(sim, id)
+		return mv)
+	_reconcile_dict(sim.belts, _belt_nodes, func(id: int):
+		var bv := BeltView.new()
+		bv.Bind(sim, id)
+		return bv)
+	_reconcile_dict(sim.crystals, _crystal_nodes, func(id: int):
+		var cv := CrystalView.new()
+		cv.Bind(sim, id)
+		return cv)
+	_reconcile_dict(sim.swappers, _swapper_nodes, func(id: int):
+		var sv := SwapperView.new()
+		sv.Bind(sim, id)
+		return sv)
 	_rebuild_outlaw_rings()
+	if _heat != null:
+		_heat.RefreshNow()
+
+
+func _reconcile_dict(source: Dictionary, nodes: Dictionary, factory: Callable) -> void:
+	for id in nodes.keys():
+		if not source.has(id):
+			var old = nodes[id]
+			if is_instance_valid(old):
+				old.queue_free()
+			nodes.erase(id)
+	for id in source:
+		if not nodes.has(id) or not is_instance_valid(nodes[id]):
+			var node: Node3D = factory.call(id)
+			add_child(node)
+			nodes[id] = node
+
+
+func _update_mystery_beacons() -> void:
+	if sim == null or _codex == null:
+		return
+	var featured: Array = sim.level.get("featured_ghosts", [])
+	var wanted: Dictionary = {}
+	for gid in sim.ghosts:
+		var g: SimGhost = sim.ghosts[gid]
+		if featured.has(g.type_id) and not _codex.IsGhostDiscovered(g.type_id):
+			wanted[gid] = g
+	for gid in _mystery_nodes.keys():
+		if not wanted.has(gid):
+			var old: Node3D = _mystery_nodes[gid]
+			if is_instance_valid(old):
+				old.queue_free()
+			_mystery_nodes.erase(gid)
+	var bob := sin(_now * 3.0) * 0.12
+	var pulse := 1.0 + 0.10 * sin(_now * 3.6)
+	for gid in wanted:
+		var g: SimGhost = wanted[gid]
+		var marker: Node3D = _mystery_nodes.get(gid)
+		if marker == null or not is_instance_valid(marker):
+			marker = _make_mystery_beacon()
+			add_child(marker)
+			_mystery_nodes[gid] = marker
+		marker.position = Vector3(g.base.x, 0.0, g.base.y)
+		var lbl := marker.get_node_or_null("QLabel") as Label3D
+		if lbl != null:
+			lbl.position.y = 1.85 + bob
+		var ring := marker.get_node_or_null("QRing") as MeshInstance3D
+		if ring != null:
+			ring.scale = Vector3(pulse, 1.0, pulse)
+
+
+func _make_mystery_beacon() -> Node3D:
+	var root := Node3D.new()
+	var ring := MeshInstance3D.new()
+	ring.name = "QRing"
+	ring.mesh = _ring_mesh(0.46, 0.56, 28)
+	ring.material_override = Palette.Glow(Palette.WARN, 1.8)
+	ring.position.y = 0.06
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(ring)
+
+	var lbl := Label3D.new()
+	lbl.name = "QLabel"
+	lbl.text = "？"
+	lbl.font_size = 76
+	lbl.pixel_size = 0.0085
+	lbl.position.y = 1.85
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.modulate = Palette.WARN
+	lbl.outline_modulate = Color(0.04, 0.02, 0.06, 0.95)
+	lbl.outline_size = 14
+	lbl.no_depth_test = true
+	root.add_child(lbl)
+	return root
 
 
 func _on_structure_changed(_kind: String, _id: int, _cell: Vector2i) -> void:
-	_rebuild_all()
+	_reconcile_entities()
 
 
 func _on_structure_changed_removed(_kind: String, _id: int) -> void:
-	_rebuild_all()
+	_reconcile_entities()
 
 
 func _on_moved(_kind: String, _id: int, _from_cell: Vector2i, _to_cell: Vector2i) -> void:
-	_rebuild_all()
+	_reconcile_entities()
 
 
-func _on_swapper_worked(swapper_id: int, _mech_id: int, _crystal_id: int) -> void:
+func _on_rotated(_kind: String, _id: int, cell: Vector2i, _facing: int) -> void:
+	_play_ring(sim.grid.CellToWorld(cell), 1.1, Palette.ACCENT, 0.25)
+	if _heat != null:
+		_heat.RefreshNow()
+	if cell == _selected_cell:
+		_sync_selection_range()
+
+
+func _on_swapper_worked(swapper_id: int, mech_id: int, _crystal_id: int) -> void:
 	var s: SimSwapper = sim.swappers.get(swapper_id)
+	var m: SimMechanism = sim.mechanisms.get(mech_id)
 	if s != null:
 		_play_ring(s.base, 0.9, Palette.CRYSTAL, 0.35)
-	_rebuild_all()
+		if m != null:
+			_play_arc(s.base, m.base, Palette.WARN, 0.32, 0.85)
+	if _heat != null:
+		_heat.RefreshNow()
 
 
 func _on_crystal_moved(_mech_id: int, _crystal_id: int) -> void:
-	_rebuild_all()
+	# CrystalView 每帧直接同步插槽/地面/手持/带面坐标，绝不重建实体或敌人节点！
+	if _heat != null:
+		_heat.RefreshNow()
 
 
 func _on_enemy_spawned(enemy_id: int, _pos: Vector2, _hp: float) -> void:
@@ -590,12 +1552,28 @@ func _on_enemy_spawned(enemy_id: int, _pos: Vector2, _hp: float) -> void:
 	_enemy_nodes[enemy_id] = ev
 
 
+func _on_enemy_damaged(enemy_id: int, _hp: float) -> void:
+	var last := float(_dmg_flash_gate.get(enemy_id, -10.0))
+	if _now - last < 0.18:
+		return
+	_dmg_flash_gate[enemy_id] = _now
+	var ev: EnemyView = _enemy_nodes.get(enemy_id)
+	if ev != null and is_instance_valid(ev):
+		ev.FlashHit()
+
+
 func _on_enemy_killed(enemy_id: int, pos: Vector2, by_clear: bool) -> void:
 	var ev: EnemyView = _enemy_nodes.get(enemy_id)
 	if ev != null and is_instance_valid(ev):
 		ev.queue_free()
 	_enemy_nodes.erase(enemy_id)
-	_play_ring(pos, 2.4 if by_clear else 1.2, Palette.WARN if by_clear else Palette.ENEMY, 0.45 if by_clear else 0.3)
+	_dmg_flash_gate.erase(enemy_id)
+	if by_clear:
+		_play_ring(pos, 2.6, Palette.WARN, 0.50)
+		_play_ring(pos, 1.3, Color(1.0, 0.95, 0.82), 0.32)
+		_play_pillar(pos, Palette.WARN, 0.44)
+	else:
+		_play_ring(pos, 1.25, Palette.ENEMY, 0.30)
 
 
 func _on_enemy_breached(enemy_id: int, _total: int) -> void:
@@ -605,18 +1583,23 @@ func _on_enemy_breached(enemy_id: int, _total: int) -> void:
 		pos = Vector2(ev.position.x, ev.position.z)
 		ev.queue_free()
 	_enemy_nodes.erase(enemy_id)
-	_play_ring(pos, 1.6, Palette.DANGER, 0.4)
+	_dmg_flash_gate.erase(enemy_id)
+	_play_ring(pos, 1.8, Palette.DANGER, 0.45)
 
 
 func _on_pulse(ghost_id: int, pos: Vector2, _amplitude: float, _period: float) -> void:
 	var g: SimGhost = sim.ghosts.get(ghost_id)
-	var range_units := g.pulse_range if g != null else 6.0
-	_play_ring(pos, range_units, Palette.GHOST, 0.8)
+	var range_units := g.EffRange() if g != null else 6.0
+	var col := Palette.GHOST
+	if g != null:
+		col = Color(String(g.def.get("geometry", {}).get("glow", "#79d4ff")))
+	_play_ring(pos, range_units, col, 0.82)
 
 
 func _on_resonance_burst(pos: Vector2, _amplitude: float, radius: float) -> void:
 	_play_ring(pos, radius, Color(1.0, 0.78, 0.35), 1.0)
 	_play_ring(pos, radius * 0.55, Color(1.0, 0.95, 0.8), 0.7)
+	_play_pillar(pos, Color(1.0, 0.86, 0.42), 0.65)
 
 
 func _on_stood(ghost_id: int) -> void:
@@ -633,7 +1616,7 @@ func _play_ring(pos: Vector2, range_units: float, color: Color, duration: float 
 			ring = r
 			break
 	if ring == null:
-		if _rings.size() >= 28:
+		if _rings.size() >= 32:
 			return
 		ring = PulseRing.new()
 		add_child(ring)

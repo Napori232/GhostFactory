@@ -1,41 +1,57 @@
 class_name HeatmapView
 extends MeshInstance3D
-## 共振热力图：把 Sim.heat（每格的合成振幅）烘成一张单通道贴图，
-## 铺在一块半透明平面上。只给「哪儿热」，不给数字与解法。
+## 共振热力图：把 Sim.heat（每格的合成振幅）以 32 位浮点贴图送入 shader，
+## 完整保留高倍共振值（不被 8 位截断），并用屏幕空间导数画出锐利的清场线 / 伤害线等高线。
 
 const SHADER_CODE := """
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
 
-uniform sampler2D heat_tex : filter_nearest, repeat_disable;
-uniform vec3 tint_low : source_color = vec3(0.10, 0.45, 0.42);
-uniform vec3 tint_mid : source_color = vec3(0.85, 0.62, 0.18);
-uniform vec3 tint_high : source_color = vec3(1.0, 0.84, 0.52);
+uniform sampler2D heat_tex : filter_linear, repeat_disable;
+uniform vec3 tint_low : source_color = vec3(0.08, 0.42, 0.48);
+uniform vec3 tint_mid : source_color = vec3(0.92, 0.56, 0.16);
+uniform vec3 tint_clear : source_color = vec3(1.0, 0.78, 0.36);
+uniform vec3 tint_peak : source_color = vec3(1.0, 0.92, 0.76);
 uniform vec2 tex_size = vec2(13.0, 13.0);
-
-float contour(float v, float t) {
-	return 1.0 - smoothstep(0.0, 0.03, abs(v - t));
-}
+uniform float damage_ratio = 0.172;
 
 void fragment() {
-	float v = texture(heat_tex, UV).r;   // 1.0 = 清场线
-	// 压缩高值：一台巨型机器能把整片场抬到 4~6 倍清场线，
-	// 线性映射会把整张图烧成白色，反而看不见装置。
-	float t = v / (1.0 + v * 1.8);
-	float alpha = smoothstep(0.08, 0.34, t) * 0.19;
-	vec3 c = mix(tint_low, tint_mid, smoothstep(0.12, 0.40, t));
-	c = mix(c, tint_high, smoothstep(0.40, 0.72, t));
-	float line = contour(v, 0.25) + contour(v, 0.5) + contour(v, 1.0) + contour(v, 2.0) + contour(v, 3.0);
-	c = mix(c, vec3(1.0), clamp(line, 0.0, 1.0) * 0.22);
-	alpha += clamp(line, 0.0, 1.0) * 0.08;
+	float v = texture(heat_tex, UV).r;   // 1.0 = 清场线，高倍共振可达 4.0~6.0+
+	float fw = max(fwidth(v), 0.025);
 
-	// 格子边界：让「按格标注」看得见
+	// 压缩高值用于底色过渡：单只鬼到清场线之间层次清楚，大机器也不会把画面烧成死白
+	float t = v / (1.0 + v * 0.65);
+	vec3 c = mix(tint_low, tint_mid, smoothstep(damage_ratio * 0.6, 0.62, t));
+	c = mix(c, tint_clear, smoothstep(0.56, 0.76, t));
+	c = mix(c, tint_peak, smoothstep(0.76, 1.25, t));
+
+	float base_alpha = smoothstep(0.06, 0.25, v) * 0.13;
+	float mid_alpha = smoothstep(damage_ratio, 1.0, v) * 0.10;
+	float clear_fill = smoothstep(0.96, 1.06, v);
+	float shimmer = 0.5 + 0.5 * sin(TIME * 2.8 - v * 2.2);
+	float alpha = base_alpha + mid_alpha + clear_fill * (0.09 + 0.025 * shimmer);
+
+	// 锐利等高线：清场线边界最亮（金白），伤害线柔和提示，2× / 3× 标出超高共振核心
+	float dmg_edge = 1.0 - smoothstep(0.0, fw * 1.25, abs(v - damage_ratio));
+	float clear_edge = 1.0 - smoothstep(0.0, fw * 1.45, abs(v - 1.0));
+	float high_edge = (1.0 - smoothstep(0.0, fw * 1.4, abs(v - 2.0)))
+		+ (1.0 - smoothstep(0.0, fw * 1.5, abs(v - 3.5))) * 0.7;
+
+	c = mix(c, vec3(0.45, 0.95, 0.88), clamp(dmg_edge, 0.0, 1.0) * 0.45);
+	c = mix(c, vec3(1.0, 0.96, 0.84), clamp(clear_edge, 0.0, 1.0) * 0.85);
+	c = mix(c, vec3(1.0, 0.90, 0.65), clamp(high_edge, 0.0, 1.0) * 0.35);
+
+	alpha += clamp(dmg_edge, 0.0, 1.0) * 0.10;
+	alpha += clamp(clear_edge, 0.0, 1.0) * 0.36;
+	alpha += clamp(high_edge, 0.0, 1.0) * 0.12;
+
+	// 细格子边界：保留按格可读性
 	vec2 cs = abs(fract(UV * tex_size) - 0.5);
-	float grid = smoothstep(0.46, 0.5, max(cs.x, cs.y));
-	alpha = max(alpha, grid * 0.10 * step(0.06, v));
+	float grid = smoothstep(0.465, 0.5, max(cs.x, cs.y));
+	alpha = max(alpha, grid * 0.08 * step(0.08, v));
 
 	ALBEDO = c;
-	ALPHA = alpha;
+	ALPHA = clamp(alpha, 0.0, 0.62);
 }
 """
 
@@ -53,16 +69,14 @@ func Bind(sim_ref: Sim) -> void:
 	mesh = plane
 	position = Vector3(0, 0.045, 0)
 	cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	var shader := Shader.new()
 	shader.code = SHADER_CODE
 	_material = ShaderMaterial.new()
 	_material.shader = shader
 	material_override = _material
-	_material.set_shader_parameter("tint_low", Color(0.10, 0.45, 0.42))
-	_material.set_shader_parameter("tint_mid", Color(0.85, 0.62, 0.18))
-	_material.set_shader_parameter("tint_high", Color(1.0, 0.84, 0.52))
+	var clr := maxf(sim.ClearLine(), 0.001)
+	_material.set_shader_parameter("damage_ratio", clampf(sim.DamageLine() / clr, 0.05, 0.9))
 	_rebuild_texture()
 
 
@@ -74,12 +88,18 @@ func Update(dt: float) -> void:
 	_refresh()
 
 
+## 立刻刷新热力图（建造 / 旋转 / 挪位后零延迟反馈）。
+func RefreshNow() -> void:
+	_timer = 1.0 / maxf(1.0, sim.config.heat_sample_hz)
+	_refresh()
+
+
 func _rebuild_texture() -> void:
 	var w := sim.heat_w
 	var h := sim.heat_h
 	if w <= 0 or h <= 0:
 		return
-	_image = Image.create(w, h, false, Image.FORMAT_R8)
+	_image = Image.create(w, h, false, Image.FORMAT_RF)
 	_texture = ImageTexture.create_from_image(_image)
 	_material.set_shader_parameter("heat_tex", _texture)
 	_material.set_shader_parameter("tex_size", Vector2(float(w), float(h)))
@@ -94,9 +114,9 @@ func _refresh() -> void:
 	if sim.heat.size() != w * h:
 		return
 	var clear_line := maxf(sim.ClearLine(), 0.001)
-	var bytes := PackedByteArray()
-	bytes.resize(w * h)
+	var floats := PackedFloat32Array()
+	floats.resize(w * h)
 	for i in w * h:
-		bytes[i] = clampi(int(round(sim.heat[i] / clear_line * 255.0)), 0, 255)
-	_image.set_data(w, h, false, Image.FORMAT_R8, bytes)
+		floats[i] = maxf(0.0, sim.heat[i] / clear_line)
+	_image.set_data(w, h, false, Image.FORMAT_RF, floats.to_byte_array())
 	_texture.update(_image)

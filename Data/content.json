@@ -1,7 +1,7 @@
 {
   "comment": "建造栏顺序与关卡顺序。加内容时在这里登记一行，HUD 与快捷键会自动跟上。",
   "version": 1,
-  "levels": ["01", "02", "03"],
+  "levels": ["01", "02", "03", "04"],
   "entries": [
     { "kind": "ghost", "id": "waver", "hotkey": "1" },
     { "kind": "ghost", "id": "swing", "hotkey": "2" },

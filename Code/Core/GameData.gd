@@ -138,7 +138,10 @@ static func Exists(id: String) -> bool:
 ## 取任意内容的显示名（鬼 / 机关 / 鬼晶 / 搬运手 / 传送带）。找不到时返回 id 本身。
 static func DisplayName(id: String) -> String:
 	for sub in ["ghosts/", "mechanisms/", "crystals/", "swappers/", "belts/"]:
-		var d := LoadJson(ROOT + sub + id + ".json")
+		var path: String = ROOT + String(sub) + id + ".json"
+		if not FileAccess.file_exists(path):
+			continue
+		var d := LoadJson(path)
 		if not d.is_empty():
 			return String(d.get("name", id))
 	return id

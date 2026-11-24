@@ -21,6 +21,8 @@ var resonance_charge_amount: float = 2.0
 # 机关「改鬼」的上限：多个同类机关叠在同一只鬼身上时的封顶倍率。
 var effect_amp_cap: float = 2.2
 var effect_range_cap: float = 2.4
+## 拆除返还比例：0=白拆，1=全额。v15.3 定为 0.7（拆除有成本，但不惩罚试错）。
+var salvage_ratio: float = 0.7
 
 
 ## 从 game.json 的字典构造配置；缺字段时回退到安全默认值。
@@ -43,4 +45,5 @@ static func FromDictionary(data: Dictionary) -> SimConfig:
 	c.resonance_charge_amount = maxf(0.0, float(data.get("resonance_charge_amount", 2.0)))
 	c.effect_amp_cap = maxf(1.0, float(data.get("effect_amp_cap", 2.2)))
 	c.effect_range_cap = maxf(1.0, float(data.get("effect_range_cap", 2.4)))
+	c.salvage_ratio = clampf(float(data.get("salvage_ratio", 0.7)), 0.0, 1.0)
 	return c
