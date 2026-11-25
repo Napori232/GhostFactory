@@ -107,8 +107,21 @@ var _arrow_mat: StandardMaterial3D
 var _markers: Array = []
 var _marker_mats: Array = []
 var _now: float = 0.0
-var _tut_marker: MeshInstance3D
+var _tut_marker: Node3D
+var _tut_marker_ring: MeshInstance3D
+var _tut_marker_ring2: MeshInstance3D
+var _tut_marker_pillar: MeshInstance3D
+var _tut_marker_chevron: MeshInstance3D
+var _tut_marker_label: Label3D
+var _tut_marker_light: OmniLight3D
 var _tut_marker_t: float = 0.0
+var _tut_marker2: Node3D
+var _tut_marker2_ring: MeshInstance3D
+var _tut_marker2_pillar: MeshInstance3D
+var _tut_marker2_chevron: MeshInstance3D
+var _tut_marker2_label: Label3D
+var _tut_beam: MeshInstance3D
+var _tut_beam_mat: StandardMaterial3D
 
 
 func Bind(sim_ref: Sim, cam: Camera3D) -> void:
@@ -850,6 +863,10 @@ func _on_territory_expanded(_rect: Rect2i, _annexed: int) -> void:
 
 
 ## 领地外的造物脚下打一圈红环：扩张的代价要看得见。
+func RefreshOutlawRings() -> void:
+	_rebuild_outlaw_rings()
+
+
 func _rebuild_outlaw_rings() -> void:
 	for n in _outlaw_nodes:
 		if is_instance_valid(n):
@@ -906,22 +923,172 @@ func _build_center() -> void:
 	add_child(light)
 
 
-## 新手引导用：在某个格子上放一个脉动的金圈。
-func ShowCellMarker(cell: Vector2i, color: Color) -> void:
+## 新手引导用：在目标格子上立起醒目的双环 + 能量光柱 + 跳动箭头 + 3D 大字标牌。
+func ShowCellMarker(cell: Vector2i, color: Color, label_text: String = "") -> void:
+	if not sim.grid.InField(cell):
+		HideCellMarker()
+		return
 	if _tut_marker == null:
-		_tut_marker = MeshInstance3D.new()
-		_tut_marker.mesh = _ring_mesh(0.34, 0.48, 32)
+		_tut_marker = Node3D.new()
+		_tut_marker.name = "TutorialBeaconPrimary"
 		add_child(_tut_marker)
+
+		_tut_marker_ring = MeshInstance3D.new()
+		_tut_marker_ring.mesh = _ring_mesh(0.42, 0.58, 36)
+		_tut_marker_ring.position.y = 0.06
+		_tut_marker_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tut_marker.add_child(_tut_marker_ring)
+
+		_tut_marker_ring2 = MeshInstance3D.new()
+		_tut_marker_ring2.mesh = _ring_mesh(0.22, 0.34, 28)
+		_tut_marker_ring2.position.y = 0.075
+		_tut_marker_ring2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tut_marker.add_child(_tut_marker_ring2)
+
+		_tut_marker_pillar = MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 0.08
+		cyl.bottom_radius = 0.36
+		cyl.height = 3.6
+		cyl.radial_segments = 16
+		_tut_marker_pillar.mesh = cyl
+		_tut_marker_pillar.position.y = 1.84
+		_tut_marker_pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tut_marker.add_child(_tut_marker_pillar)
+
+		_tut_marker_chevron = MeshInstance3D.new()
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.28
+		cone.bottom_radius = 0.02
+		cone.height = 0.48
+		cone.radial_segments = 4
+		_tut_marker_chevron.mesh = cone
+		_tut_marker_chevron.position.y = 1.78
+		_tut_marker_chevron.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tut_marker.add_child(_tut_marker_chevron)
+
+		_tut_marker_label = Label3D.new()
+		_tut_marker_label.font_size = 50
+		_tut_marker_label.pixel_size = 0.0044
+		_tut_marker_label.position.y = 2.68
+		_tut_marker_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		_tut_marker_label.outline_modulate = Color(0.015, 0.025, 0.04, 0.98)
+		_tut_marker_label.outline_size = 12
+		_tut_marker_label.no_depth_test = true
+		_tut_marker.add_child(_tut_marker_label)
+
+		_tut_marker_light = OmniLight3D.new()
+		_tut_marker_light.position.y = 1.25
+		_tut_marker_light.omni_range = 3.8
+		_tut_marker_light.light_energy = 1.45
+		_tut_marker.add_child(_tut_marker_light)
+
 	var w := sim.grid.CellToWorld(cell)
-	_tut_marker.position = Vector3(w.x, 0.045, w.y)
-	_tut_marker.material_override = Palette.Glow(color, 2.2)
+	_tut_marker.position = Vector3(w.x, 0.0, w.y)
+	_tut_marker_ring.material_override = Palette.Glow(color, 2.5)
+	_tut_marker_ring2.material_override = Palette.Glow(color.lightened(0.28), 2.8)
+	_tut_marker_pillar.material_override = Palette.Additive(color, 0.30)
+	_tut_marker_chevron.material_override = Palette.Glow(color.lightened(0.20), 2.6)
+	_tut_marker_light.light_color = color
+	_tut_marker_label.text = label_text
+	_tut_marker_label.modulate = color.lightened(0.32)
+	_tut_marker_label.visible = not label_text.is_empty()
 	_tut_marker.visible = true
 	_tut_marker_t = 0.0
+
+
+## 新手引导次级目标信标（例如同时标出「① 拿起充能晶」与「② 拖进机关槽」并画一条发光引导连线）。
+func ShowSecondaryCellMarker(cell: Vector2i, color: Color, label_text: String = "", connect_from: Vector2i = Vector2i(-999, -999)) -> void:
+	if not sim.grid.InField(cell):
+		HideSecondaryCellMarker()
+		return
+	if _tut_marker2 == null:
+		_tut_marker2 = Node3D.new()
+		_tut_marker2.name = "TutorialBeaconSecondary"
+		add_child(_tut_marker2)
+
+		_tut_marker2_ring = MeshInstance3D.new()
+		_tut_marker2_ring.mesh = _ring_mesh(0.38, 0.52, 32)
+		_tut_marker2_ring.position.y = 0.06
+		_tut_marker2_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tut_marker2.add_child(_tut_marker2_ring)
+
+		_tut_marker2_pillar = MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 0.06
+		cyl.bottom_radius = 0.28
+		cyl.height = 2.8
+		cyl.radial_segments = 14
+		_tut_marker2_pillar.mesh = cyl
+		_tut_marker2_pillar.position.y = 1.44
+		_tut_marker2_pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tut_marker2.add_child(_tut_marker2_pillar)
+
+		_tut_marker2_chevron = MeshInstance3D.new()
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.22
+		cone.bottom_radius = 0.02
+		cone.height = 0.38
+		cone.radial_segments = 4
+		_tut_marker2_chevron.mesh = cone
+		_tut_marker2_chevron.position.y = 1.55
+		_tut_marker2_chevron.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tut_marker2.add_child(_tut_marker2_chevron)
+
+		_tut_marker2_label = Label3D.new()
+		_tut_marker2_label.font_size = 44
+		_tut_marker2_label.pixel_size = 0.0040
+		_tut_marker2_label.position.y = 1.32
+		_tut_marker2_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		_tut_marker2_label.outline_modulate = Color(0.015, 0.025, 0.04, 0.98)
+		_tut_marker2_label.outline_size = 11
+		_tut_marker2_label.no_depth_test = true
+		_tut_marker2.add_child(_tut_marker2_label)
+
+	var w := sim.grid.CellToWorld(cell)
+	_tut_marker2.position = Vector3(w.x, 0.0, w.y)
+	_tut_marker2_ring.material_override = Palette.Glow(color, 2.2)
+	_tut_marker2_pillar.material_override = Palette.Additive(color, 0.24)
+	_tut_marker2_chevron.material_override = Palette.Glow(color.lightened(0.22), 2.4)
+	_tut_marker2_label.text = label_text
+	_tut_marker2_label.modulate = color.lightened(0.28)
+	_tut_marker2_label.visible = not label_text.is_empty()
+	_tut_marker2.visible = true
+
+	if sim.grid.InField(connect_from) and connect_from != cell:
+		if _tut_beam == null:
+			_tut_beam = MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = Vector3(1.0, 0.08, 0.12)
+			_tut_beam.mesh = bm
+			_tut_beam_mat = Palette.Additive(color, 0.72)
+			_tut_beam.material_override = _tut_beam_mat
+			_tut_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(_tut_beam)
+		var a := sim.grid.CellToWorld(connect_from)
+		var b := w
+		var d := b - a
+		var mid := (a + b) * 0.5
+		_tut_beam.position = Vector3(mid.x, 0.36, mid.y)
+		_tut_beam.rotation.y = atan2(-d.y, d.x)
+		_tut_beam.scale = Vector3(maxf(0.15, d.length()), 1.0, 1.0)
+		_tut_beam_mat.albedo_color = Color(color.r, color.g, color.b, 0.72)
+		_tut_beam.visible = true
+	elif _tut_beam != null:
+		_tut_beam.visible = false
+
+
+func HideSecondaryCellMarker() -> void:
+	if _tut_marker2 != null:
+		_tut_marker2.visible = false
+	if _tut_beam != null:
+		_tut_beam.visible = false
 
 
 func HideCellMarker() -> void:
 	if _tut_marker != null:
 		_tut_marker.visible = false
+	HideSecondaryCellMarker()
 
 
 func _build_select_marker() -> void:
@@ -1235,10 +1402,31 @@ func _on_crystal_charged(_ghost_id: int, _crystal_id: int, from_pos: Vector2, to
 
 
 func _process(delta: float) -> void:
-	if _tut_marker != null and _tut_marker.visible:
+	if (_tut_marker != null and _tut_marker.visible) or (_tut_marker2 != null and _tut_marker2.visible):
 		_tut_marker_t += delta
-		var s := 1.0 + 0.12 * sin(_tut_marker_t * 4.0)
-		_tut_marker.scale = Vector3(s, 1.0, s)
+		var s := 1.0 + 0.16 * sin(_tut_marker_t * 5.0)
+		var s_in := 1.0 - 0.10 * sin(_tut_marker_t * 5.0)
+		var bob := 0.20 * sin(_tut_marker_t * 4.2)
+		if _tut_marker != null and _tut_marker.visible:
+			if _tut_marker_ring != null:
+				_tut_marker_ring.scale = Vector3(s, 1.0, s)
+			if _tut_marker_ring2 != null:
+				_tut_marker_ring2.scale = Vector3(s_in, 1.0, s_in)
+			if _tut_marker_chevron != null:
+				_tut_marker_chevron.position.y = 1.78 + bob
+				_tut_marker_chevron.rotation.y += delta * 2.2
+			if _tut_marker_label != null:
+				_tut_marker_label.position.y = 2.68 + bob * 0.55
+		if _tut_marker2 != null and _tut_marker2.visible:
+			if _tut_marker2_ring != null:
+				_tut_marker2_ring.scale = Vector3(s, 1.0, s)
+			if _tut_marker2_chevron != null:
+				_tut_marker2_chevron.position.y = 1.00 - bob * 0.50
+				_tut_marker2_chevron.rotation.y -= delta * 2.0
+			if _tut_marker2_label != null:
+				_tut_marker2_label.position.y = 1.32 - bob * 0.35
+		if _tut_beam != null and _tut_beam.visible and _tut_beam_mat != null:
+			_tut_beam_mat.albedo_color.a = 0.45 + 0.35 * (0.5 + 0.5 * sin(_tut_marker_t * 6.5))
 	if _select_marker != null and _select_marker.visible:
 		_select_t += delta
 		var s2 := 1.0 + 0.08 * sin(_select_t * 4.5)

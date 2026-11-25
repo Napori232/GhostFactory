@@ -41,6 +41,11 @@ var cells: Dictionary = {}       # Vector2i -> {"kind": String, "id": int}
 var paused: bool = false
 ## 试机锁定：准备阶段暂停波次倒计时，物理 / 机关 / 鬼 / 物流仍 20 Hz 实时运转，供零压迫探索规律。
 var prep_hold: bool = false
+## 调试模式开关（默认全关，不影响任何正式规则与单测）。
+var debug_god_mode: bool = false
+var debug_free_build: bool = false
+var debug_infinite_energy: bool = false
+var debug_build_anywhere: bool = false
 var run_state: StringName = PLAYING
 var breaches: int = 0
 var time: float = 0.0
@@ -145,6 +150,10 @@ func Setup(level_data: Dictionary, cfg: SimConfig) -> void:
 	run_state = PLAYING
 	paused = false
 	prep_hold = false
+	debug_god_mode = false
+	debug_free_build = false
+	debug_infinite_energy = false
+	debug_build_anywhere = false
 	held_crystal = -1
 	_next_id = 1
 	heat = PackedFloat32Array()
@@ -293,6 +302,8 @@ func _salvage_value(cost: int) -> int:
 
 ## 某格是不是越界造物（在领地外，但仍建成了）。
 func IsOutlaw(cell: Vector2i) -> bool:
+	if debug_build_anywhere:
+		return false
 	if not allow_outlaw:
 		return false
 	if grid.InBuildArea(cell):
@@ -309,11 +320,20 @@ func IsOutlaw(cell: Vector2i) -> bool:
 # 建造 / 拆除 / 搬运
 # ---------------------------------------------------------------------------
 
-## 建造是否允许落在这一格：领地内永远可以；领地外要看关卡是否放开越界。
+## 建造是否允许落在这一格：领地内永远可以；领地外要看关卡是否放开越界（或调试全图可建）。
 func CanBuildAt(cell: Vector2i) -> bool:
+	if debug_build_anywhere:
+		return grid.InField(cell)
 	if grid.InBuildArea(cell):
 		return true
 	return allow_outlaw and grid.InField(cell)
+
+
+## 当前是否买得起指定建造项（免费建造调试开启时恒为 true）。
+func CanAffordBuild(kind: String, type_id: String) -> bool:
+	if debug_free_build:
+		return true
+	return economy.CanAfford(CostOf(kind, type_id))
 
 
 ## 尝试在 cell 上建造。返回 {"ok": bool, "reason": String, "id": int}。
@@ -329,11 +349,12 @@ func Build(kind: String, type_id: String, cell: Vector2i, facing: int = 0) -> Di
 		return _err("unknown_type")
 	if not economy.IsUnlocked(type_id):
 		return _err("locked")
-	var cost := int(def.get("cost", 0))
-	if not economy.CanAfford(cost):
-		return _err("no_budget")
-	if not economy.Spend(cost):
-		return _err("no_budget")
+	var cost := 0 if debug_free_build else int(def.get("cost", 0))
+	if cost > 0:
+		if not economy.CanAfford(cost):
+			return _err("no_budget")
+		if not economy.Spend(cost):
+			return _err("no_budget")
 
 	var new_id := -1
 	match kind:
@@ -1451,7 +1472,7 @@ func _drop_crystal_at(c: SimCrystal, cell: Vector2i) -> bool:
 ## 记账：哪些格子上的造物属于「越界」。
 func _recount_outlaws() -> void:
 	outlaw_cells.clear()
-	if allow_outlaw:
+	if allow_outlaw and not debug_build_anywhere:
 		for cell in cells:
 			if grid.InBuildArea(cell):
 				continue
@@ -1501,7 +1522,8 @@ func _hand_action(s: SimSwapper) -> bool:
 	var old_id := mech.crystal_id
 	var ground_cell := src.cell
 	cells.erase(ground_cell)
-	src.charge = maxf(0.0, src.charge - s.drain)
+	if not debug_infinite_energy:
+		src.charge = maxf(0.0, src.charge - s.drain)
 	src.cell = Vector2i(-1, -1)
 	src.slotted_in = mech.id
 	src.ride_belt = -1
@@ -1553,7 +1575,8 @@ func _loader_action(s: SimSwapper) -> bool:
 			if placed:
 				spent_mech.crystal_id = -1
 				_detach_crystal(src)
-				src.charge = maxf(0.0, src.charge - s.drain)
+				if not debug_infinite_energy:
+					src.charge = maxf(0.0, src.charge - s.drain)
 				src.slotted_in = spent_mech.id
 				src.ride_belt = -1
 				src.cell = Vector2i(-1, -1)
@@ -1595,7 +1618,8 @@ func _loader_action(s: SimSwapper) -> bool:
 			src2 = _charged_ground_crystal_near(s)
 		if src2 != null:
 			_detach_crystal(src2)
-			src2.charge = maxf(0.0, src2.charge - s.drain)
+			if not debug_infinite_energy:
+				src2.charge = maxf(0.0, src2.charge - s.drain)
 			src2.slotted_in = empty_mech.id
 			src2.ride_belt = -1
 			src2.cell = Vector2i(-1, -1)
@@ -1635,7 +1659,8 @@ func _loader_action(s: SimSwapper) -> bool:
 		var src3 := _charged_ground_crystal_near(s)
 		if src3 != null:
 			_detach_crystal(src3)
-			src3.charge = maxf(0.0, src3.charge - s.drain)
+			if not debug_infinite_energy:
+				src3.charge = maxf(0.0, src3.charge - s.drain)
 			src3.cell = belt2.cell
 			src3.ride_belt = belt2.id
 			src3.slotted_in = -1
@@ -1915,8 +1940,9 @@ func _tick_mechanisms(dt: float) -> void:
 		m.push_timer += dt
 		if m.push_timer >= m.push_period:
 			m.push_timer -= m.push_period
-			c.charge = maxf(0.0, c.charge - m.energy_per_push)
-			stats["energy_spent"] = float(stats.get("energy_spent", 0.0)) + m.energy_per_push
+			if not debug_infinite_energy:
+				c.charge = maxf(0.0, c.charge - m.energy_per_push)
+				stats["energy_spent"] = float(stats.get("energy_spent", 0.0)) + m.energy_per_push
 			events.MechanismPushed.emit(m.id, m.HeadWorld())
 			events.MechanismEnergyChanged.emit(m.id, c.charge)
 			if c.charge < 1.0:
@@ -2267,6 +2293,9 @@ func _kill_enemy(e: SimEnemy, by_clear: bool) -> void:
 func _breach(e: SimEnemy) -> void:
 	if not enemies.has(e.id):
 		return
+	if debug_god_mode:
+		_kill_enemy(e, false)
+		return
 	enemies.erase(e.id)
 	breaches += 1
 	stats["breached"] = int(stats["breached"]) + 1
@@ -2472,3 +2501,231 @@ func _has_ghost_type(type_id: String) -> bool:
 
 func _err(reason: String) -> Dictionary:
 	return {"ok": false, "reason": reason, "id": -1}
+
+
+# ---------------------------------------------------------------------------
+# 调试模式公开接口（仅由 DebugPanel / Main 在调试模式下调用，不影响常规规则）
+# ---------------------------------------------------------------------------
+
+## 开关无敌模式：魅抵达中央时直接清除，不增加漏怪数也不触发魅王判负。
+func DebugSetGodMode(on: bool) -> void:
+	debug_god_mode = on
+
+
+## 开关免费建造：建造不检查也不扣除预算。
+func DebugSetFreeBuild(on: bool) -> void:
+	debug_free_build = on
+
+
+## 开关无限鬼能：机关发力不消耗插槽内鬼晶的电量。
+func DebugSetInfiniteEnergy(on: bool) -> void:
+	debug_infinite_energy = on
+
+
+## 开关全图可建：无视领地范围且不触发越界激增或魅拆建筑。
+func DebugSetBuildAnywhere(on: bool) -> void:
+	debug_build_anywhere = on
+	_recount_outlaws()
+	_refresh_after_change()
+
+
+## 增加或调整当前预算（向下封底为 0）。
+func DebugAddBudget(amount: int) -> void:
+	economy.budget = maxi(0, economy.budget + amount)
+
+
+## 解锁内容目录中的全部图纸，返回本次新解锁的数量。
+func DebugUnlockAll() -> int:
+	var added := 0
+	for entry in GameData.Catalog():
+		if not (entry is Dictionary):
+			continue
+		var tid := String(entry.get("id", ""))
+		if not tid.is_empty() and not economy.IsUnlocked(tid):
+			economy.Unlock(tid)
+			added += 1
+	return added
+
+
+## 将场上所有鬼晶（地上 / 插槽 / 带面 / 手持）一键充满至最大容量。
+func DebugRefillAllCrystals() -> int:
+	var count := 0
+	for cid in crystals:
+		var c: SimCrystal = crystals[cid]
+		if c.charge < c.capacity - 0.001:
+			c.charge = c.capacity
+			events.CrystalChanged.emit(c.id, c.charge)
+			count += 1
+	_refresh_after_change()
+	return count
+
+
+## 在指定格（或附近最近空格）生成一颗满电鬼晶，便于调试供电。
+func DebugSpawnChargedCrystal(preferred_cell: Vector2i, type_id: String = "crystal") -> Dictionary:
+	if run_state != PLAYING:
+		return _err("run_not_playing")
+	var target := preferred_cell
+	if not grid.InField(target):
+		target = Vector2i(int(grid.width * 0.5), int(grid.height * 0.5))
+	if cells.has(target):
+		target = _claim_belt_drop(target, [target])
+	if target.x < 0 or not grid.InField(target) or cells.has(target):
+		return _err("no_room")
+	var def := _def_for(KIND_CRYSTAL, type_id)
+	if def.is_empty():
+		return _err("unknown_type")
+	var cap := float(def.get("capacity", 5.0))
+	var c := _create_crystal(type_id, target, cap)
+	if c == null:
+		return _err("create_failed")
+	events.Built.emit(KIND_CRYSTAL, c.id, target)
+	_refresh_after_change()
+	return {"ok": true, "reason": "", "id": c.id, "cell": target}
+
+
+## 立即清除场上所有存活的魅（用于跳过交战或排错）。
+func DebugClearEnemies() -> int:
+	var killed := 0
+	for eid in enemies.keys():
+		if enemies.has(eid):
+			_kill_enemy(enemies[eid], false)
+			killed += 1
+	return killed
+
+
+## 直接跳过当前波次（自动清空场上残魅并正常发放清波预算 / 解锁 / 扩地奖励与保存快照）。
+func DebugSkipWave() -> Dictionary:
+	if run_state != PLAYING or waves == null:
+		return _err("run_not_playing")
+	if waves.state == SimWaves.DONE:
+		return _err("waves_done")
+	var idx := waves.next_index
+	if prep_hold:
+		prep_hold = false
+		events.PrepHoldChanged.emit(false)
+	DebugClearEnemies()
+	waves.next_index = idx + 1
+	_on_wave_cleared(idx)
+	if waves.next_index >= waves.defs.size():
+		if waves.endless:
+			var tier := waves.next_index - waves._endless_base_count + 1
+			waves.defs.append(SimWaves.GenerateEndlessWave(tier, waves.spawn_radius))
+			waves.Begin(waves.next_index)
+		else:
+			waves.state = SimWaves.DONE
+			waves.time_to_wave = 0.0
+			_win()
+	else:
+		waves.Begin(waves.next_index)
+	_update_hint(true)
+	return {"ok": true, "reason": "", "cleared_wave": idx, "next_wave": waves.next_index}
+
+
+## 将已漏入中央的魅计数清零。
+func DebugResetBreaches() -> void:
+	breaches = 0
+
+
+## 立即触发通关结算（测试结算面板 / 无尽入口）。
+func DebugForceWin() -> void:
+	if run_state == PLAYING:
+		_win()
+
+
+## 立即触发失败结算（测试失败回溯面板）。
+func DebugForceFail(reason: String = "breaches") -> void:
+	if run_state == PLAYING:
+		_fail(reason)
+
+
+## 手动触发一次机器共振大波段（无视冷却，测试特效与范围伤害）。
+func DebugTriggerResonance() -> void:
+	if run_state != PLAYING:
+		return
+	var sum_pos := Vector2.ZERO
+	var cnt := 0
+	for gid in ghosts:
+		sum_pos += (ghosts[gid] as SimGhost).base
+		cnt += 1
+	_pulse_centroid = sum_pos if cnt > 0 else Vector2.ZERO
+	_pulse_tick_count = maxi(2, cnt)
+	_pulse_tick_sum = maxf(config.resonance_threshold + 0.5, 3.5)
+	resonance_ready_at = 0.0
+	_fire_resonance()
+	_refresh_after_change()
+
+
+## 清空场上全部实体与手持鬼晶（保留当前预算与解锁），广播 WorldRestored 供视图重建。
+func DebugClearBoard() -> int:
+	var removed := ghosts.size() + mechanisms.size() + crystals.size() + swappers.size() + belts.size()
+	_clear_entities()
+	held_crystal = -1
+	links.clear()
+	_recount_outlaws()
+	_rebuild_field()
+	_update_heat_now()
+	_hint_key = ""
+	_update_hint(true)
+	events.WorldRestored.emit()
+	return removed
+
+
+## 在暂停状态下精确向前单步推进 1 tick（config.tick_step），便于逐帧检视物理积分。
+func DebugStepTick() -> void:
+	if run_state != PLAYING:
+		return
+	var was_paused := paused
+	paused = false
+	Step(config.tick_step)
+	paused = was_paused
+
+
+## 返回给调试监视器显示的汇总状态字典（只读）。
+func DebugTelemetry() -> Dictionary:
+	var standing := 0
+	for gid in ghosts:
+		if ghosts[gid].standing:
+			standing += 1
+	var pushing := 0
+	for mid in mechanisms:
+		if mechanisms[mid].pushing:
+			pushing += 1
+	var wave_state_name := "DONE"
+	if waves != null:
+		match waves.state:
+			SimWaves.PREP:
+				wave_state_name = "PREP(HOLD)" if prep_hold else "PREP"
+			SimWaves.SPAWNING:
+				wave_state_name = "SPAWNING"
+			SimWaves.ACTIVE:
+				wave_state_name = "ACTIVE"
+	return {
+		"time": time,
+		"run_state": String(run_state),
+		"paused": paused,
+		"prep_hold": prep_hold,
+		"wave_idx": waves.next_index if waves != null else 0,
+		"wave_total": waves.defs.size() if waves != null else 0,
+		"wave_state": wave_state_name,
+		"wave_cd": WaveCountdown(),
+		"endless": IsEndless(),
+		"budget": economy.budget,
+		"breaches": breaches,
+		"max_breaches": max_breaches,
+		"ghosts": ghosts.size(),
+		"standing": standing,
+		"mechanisms": mechanisms.size(),
+		"pushing": pushing,
+		"crystals": crystals.size(),
+		"belts": belts.size(),
+		"swappers": swappers.size(),
+		"enemies": enemies.size(),
+		"links": links.size(),
+		"outlaws": outlaw_count,
+		"field_peak": field_peak,
+		"resonance_charge": resonance_charge,
+		"god_mode": debug_god_mode,
+		"free_build": debug_free_build,
+		"inf_energy": debug_infinite_energy,
+		"build_anywhere": debug_build_anywhere,
+	}

@@ -9,3 +9,7 @@ static var current_level: String = "01"
 static var modifier_id: String = ""
 ## 从开始界面选了一夜之后，重载场景时直接开局，不再弹开始界面。
 static var autostart: bool = false
+## 调试模式跨场景保持（从调试面板切换夜幕 / 重开时自动保持开启）。
+static var debug_mode: bool = false
+## 从主页点击「新手教程」重载进入第一夜时，强制启动完整引导。
+static var force_tutorial: bool = false

@@ -85,6 +85,8 @@ func _ready() -> void:
 	_run("卡牌选卡切换、渐进规则解析与自定义光标", Test_CardDeckAndProgressiveIntel)
 	_run("字体层级与独立 UI 动效库（UiMotion）", Test_UiMotionAndFonts)
 	_run("双页主界面与按难度独立关卡进度", Test_TwoPageIntroAndDifficultyProgress)
+	_run("详尽新手教程：8 步引导卡 / 聚焦高亮 / 3D 双信标 / 防遮挡", Test_TutorialGuideUI)
+	_run("Debug 调试模式：无敌 / 免费建 / 无限电 / 全图可建 / 跳波 / 控制台 UI", Test_DebugModeAPI)
 
 	print("")
 	for line in _messages:
@@ -2474,6 +2476,155 @@ func Test_TwoPageIntroAndDifficultyProgress() -> void:
 	# 5. Esc 从选关页退回极简主页
 	Check(hud.HandleIntroEscape(), "选关页按 Esc 退回主页")
 	Check(hud._intro_home.visible and not hud._intro_select.visible, "成功回到第 1 页主页")
+	hud.free()
+	ThemeFactory.ClearCache()
+
+
+func Test_TutorialGuideUI() -> void:
+	# 1. 8 步教程内容完整性校验
+	CheckEq(TutorialGuide.STEPS.size(), TutorialGuide.STEP_COUNT, "教程配置严格包含 8 步")
+	for i in TutorialGuide.STEPS.size():
+		var st: Dictionary = TutorialGuide.STEPS[i]
+		Check(not String(st.get("title", "")).is_empty(), "第 %d 步有标题" % (i + 1))
+		Check(not String(st.get("why", "")).is_empty(), "第 %d 步有详细机制讲解" % (i + 1))
+		Check((st.get("tasks", []) as Array).size() >= 1, "第 %d 步有可执行任务清单" % (i + 1))
+
+	# 2. HUD 集成：展开 / 勾选 / 折叠 / 高亮聚焦 / 防遮挡避让
+	var sim := _new_sim("01")
+	var hud := Hud.new()
+	add_child(hud)
+	hud.Bind(sim)
+	hud.HideIntro()
+	hud.ShowTutorialStep(2, [true, false], "按 R 对准脚")
+	Check(hud.tutorial_guide.IsActive(), "展示教程步骤后引导激活")
+	Check(hud.tutorial_guide.IsExpanded(), "默认处于展开态")
+	CheckEq(hud.tutorial_guide.CurrentStep(), 2, "当前步骤索引为 2")
+	hud.HighlightBuild("pusher", "▼ 点这里选顶足机关")
+	Check(hud._tut_button != null, "高亮建造卡片记录生效")
+	hud.Refresh(0.016)
+	Check(hud._inspector.offset_left >= 410.0, "教程展开时详情面板自动右移避让不重叠")
+	Check(hud._gaze_panel.offset_left >= 410.0, "教程展开时凝视面板自动右移避让不重叠")
+
+	hud.tutorial_guide.SetCollapsed(true)
+	Check(not hud.tutorial_guide.IsExpanded(), "可折叠为角落胶囊")
+	hud.Refresh(0.016)
+	CheckNear(hud._inspector.offset_left, 16.0, "折叠后详情面板回到左侧", 1.0)
+	hud.tutorial_guide.SetCollapsed(false)
+	hud.HighlightTarget("view_button", "▲ 切俯视")
+	hud.HighlightTarget("lab_start", "▲ 开波")
+	hud.HideTutorial()
+	Check(not hud.tutorial_guide.IsActive(), "隐藏教程后状态归位")
+	Check(hud._tut_button == null, "隐藏教程后清理卡片高亮")
+	hud.free()
+
+	# 3. WorldView 3D 强力信标 + 双目标引导连线
+	var cam := Camera3D.new()
+	var wv := WorldView.new()
+	add_child(cam)
+	add_child(wv)
+	wv.Bind(sim, cam)
+	wv.ShowCellMarker(Vector2i(4, 8), Palette.WARN, "▼ 放这里：顶足机关")
+	Check(wv._tut_marker != null and wv._tut_marker.visible, "主 3D 光柱信标显示")
+	CheckEq(wv._tut_marker_label.text, "▼ 放这里：顶足机关", "主信标 3D 文案正确")
+	wv.ShowSecondaryCellMarker(Vector2i(5, 8), Palette.CRYSTAL, "▼ 拖进机关槽", Vector2i(4, 8))
+	Check(wv._tut_marker2 != null and wv._tut_marker2.visible, "次级 3D 光柱信标显示")
+	Check(wv._tut_beam != null and wv._tut_beam.visible, "双信标之间显示发光引导连线")
+	wv.HideCellMarker()
+	Check(not wv._tut_marker.visible and not wv._tut_marker2.visible and not wv._tut_beam.visible, "隐藏信标后全部收起")
+	wv.free()
+	cam.free()
+	ThemeFactory.ClearCache()
+
+
+func Test_DebugModeAPI() -> void:
+	var sim := _new_sim("01")
+	# 1. 无敌模式：魅王与普通魅冲入中央均不判负、不加漏怪
+	sim.DebugSetGodMode(true)
+	sim.SpawnEnemy(Vector2(0.1, 0.0), 300.0, 1.0, 0.2, true)
+	sim.SpawnEnemy(Vector2(-0.1, 0.0), 50.0, 1.0, 1.0, false)
+	_step_for(sim, 0.25)
+	CheckEq(sim.breaches, 0, "无敌模式下魅与魅王抵达中央不增加漏怪")
+	CheckEq(sim.run_state, Sim.PLAYING, "无敌模式下魅王抵达中央不判负")
+	CheckEq(sim.enemies.size(), 0, "无敌模式下触碰中央的魅被干净清除")
+	sim.DebugSetGodMode(false)
+
+	# 2. 免费建造 + 全图纸解锁 + 全图可建
+	sim.economy.budget = 0
+	sim.DebugSetFreeBuild(true)
+	Check(sim.CanAffordBuild("ghost", "waver"), "免费建造开启时 0 预算也返回买得起")
+	Check(bool(sim.Build("ghost", "waver", Vector2i(6, 6), 0).get("ok", false)), "免费建造允许 0 预算建造")
+	CheckEq(sim.economy.budget, 0, "免费建造不扣预算")
+	var unlocked_new := sim.DebugUnlockAll()
+	Check(unlocked_new > 0 and sim.economy.IsUnlocked("anchor") and sim.economy.IsUnlocked("tuner"), "一键解锁全部图纸")
+	sim.DebugSetBuildAnywhere(true)
+	Check(bool(sim.Build("ghost", "waver", Vector2i(0, 0), 0).get("ok", false)), "全图可建允许在领地外建造")
+	CheckEq(sim.OutlawCount(), 0, "全图可建模式下不产生越界惩罚")
+	sim.DebugSetFreeBuild(false)
+	sim.DebugSetBuildAnywhere(false)
+
+	# 3. 无限鬼能 + 补满鬼晶 + 生成满电鬼晶
+	sim.DebugAddBudget(200)
+	Check(sim.economy.budget >= 200, "DebugAddBudget 生效")
+	sim.Build("mechanism", "pusher", Vector2i(4, 8), 2)
+	var sp := sim.DebugSpawnChargedCrystal(Vector2i(6, 8))
+	Check(bool(sp.get("ok", false)), "可在空地生成满电鬼晶")
+	var sp_occ := sim.DebugSpawnChargedCrystal(Vector2i(5, 8))
+	Check(bool(sp_occ.get("ok", false)) and sp_occ.get("cell", Vector2i(5, 8)) != Vector2i(5, 8), "目标格已被占用时自动落到邻近空格生成满电鬼晶")
+	sim.PickCrystal(sp.get("cell", Vector2i(6, 8)))
+	sim.InsertHeld(Vector2i(4, 8))
+	var m: SimMechanism = sim.mechanisms[int(sim.CellEntity(Vector2i(4, 8))["id"])]
+	var c: SimCrystal = sim.crystals[m.crystal_id]
+	var charge_start := c.charge
+	sim.DebugSetInfiniteEnergy(true)
+	_step_for(sim, 4.5)
+	CheckNear(c.charge, charge_start, "无限鬼能下机关持续发力不扣电量", 0.001)
+	sim.DebugSetInfiniteEnergy(false)
+	c.charge = 1.0
+	Check(sim.DebugRefillAllCrystals() >= 1, "一键补满全部鬼晶生效")
+	CheckNear(c.charge, c.capacity, "槽内鬼晶也被补满到上限", 0.001)
+
+	# 4. 暂停单步 + 刷怪清除 + 跳波领奖 + 触发共振 + 清空场地
+	sim.SetPaused(true)
+	var t_before := sim.time
+	sim.DebugStepTick()
+	CheckNear(sim.time, t_before + sim.config.tick_step, "暂停状态下可单步推进 1 Tick", 0.0001)
+	sim.SetPaused(false)
+
+	sim.SpawnEnemy(Vector2(-5.0, 0.0), 80.0, 0.5)
+	CheckEq(sim.DebugClearEnemies(), 1, "一键清光场上魅")
+	CheckEq(sim.enemies.size(), 0, "清完后场上无存活魅")
+
+	var b_before := sim.economy.budget
+	var sw := sim.DebugSkipWave()
+	Check(bool(sw.get("ok", false)), "DebugSkipWave 成功跳过第一波")
+	CheckEq(sim.waves.next_index, 1, "跳波后推进到第 2 波")
+	Check(sim.economy.budget > b_before, "跳波正常发放清波奖励预算")
+
+	var bursts_before := int(sim.stats.get("resonance_bursts", 0))
+	sim.DebugTriggerResonance()
+	CheckEq(int(sim.stats.get("resonance_bursts", 0)), bursts_before + 1, "手动触发机器共振生效")
+
+	var cleared_cnt := sim.DebugClearBoard()
+	Check(cleared_cnt > 0 and sim.ghosts.is_empty() and sim.mechanisms.is_empty() and sim.cells.is_empty(), "清空全场造物并释放全部格子")
+	Check(sim.DebugTelemetry().has("field_peak"), "DebugTelemetry 返回完整状态字段")
+
+	# 5. DebugPanel UI 全分页无头验证
+	var hud := Hud.new()
+	add_child(hud)
+	hud.Bind(sim)
+	hud.HideIntro()
+	hud.SetDebugOpen(true)
+	Check(hud.IsDebugOpen(), "DebugPanel 成功打开")
+	hud.SyncDebugState(Vector2i(3, 8), Vector2i(-999, -999), "BUILD")
+	for tab in ["cheats", "combat", "scene", "watch"]:
+		hud.debug_panel._switch_tab(String(tab))
+		hud.debug_panel._refresh_t = 0.0
+		hud.debug_panel.Tick(0.15, 2.0)
+	Check(hud.debug_panel._telemetry_label.text.find("SIM & WORLD") >= 0, "监视分页实时渲染遥测快照")
+	hud.debug_panel.SetCollapsed(true)
+	Check(hud.debug_panel._pill.visible and not hud.debug_panel._panel.visible, "DebugPanel 可折叠为胶囊")
+	hud.SetDebugOpen(false)
+	Check(not hud.IsDebugOpen(), "DebugPanel 成功关闭")
 	hud.free()
 	ThemeFactory.ClearCache()
 

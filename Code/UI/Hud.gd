@@ -19,8 +19,16 @@ signal FirstNightRequested
 signal LevelRequested(level_id: String)
 signal ModifierSelected(modifier_id: String)
 signal IntroDismissed
+signal IntroTutorialRequested
 signal TutorialSkipped
 signal TutorialReplayRequested
+signal TutorialNextRequested
+signal TutorialPrevRequested
+signal TutorialStepJumpRequested(step: int)
+signal TutorialGoNight1Requested
+signal DebugToggleRequested
+signal DebugFlagChanged(key: String, enabled: bool)
+signal DebugActionRequested(action: String, payload: Variant)
 signal RemoveRequested(cell: Vector2i)
 signal RotateRequested(cell: Vector2i)
 signal EjectRequested(cell: Vector2i)
@@ -152,6 +160,9 @@ var _menu_vol_slider: HSlider
 var _menu_vol_label: Label
 var _menu_mute_check: CheckButton
 var _menu_shake_check: CheckButton
+var _menu_debug_check: CheckButton
+var _tut_top_btn: Button
+var _debug_top_btn: Button
 var _last_budget: int = -1
 var _last_wave_idx: int = -1
 var _last_held_vis: bool = false
@@ -168,8 +179,8 @@ var _boss_bar: ProgressBar
 var _boss_label: Label
 
 var _tut: Control
-var _tut_step_label: Label
-var _tut_text: Label
+var tutorial_guide: TutorialGuide
+var debug_panel: DebugPanel
 var _tut_button: Control
 var _tut_t: float = 0.0
 var _res_bar: ProgressBar
@@ -214,6 +225,7 @@ func Bind(sim_ref: Sim, codex_ref: Codex = null, meta_ref: Dictionary = {}) -> v
 	_build_codex()
 	_build_menu()
 	_build_overlay()
+	_build_debug_panel()
 
 	sim.events.HintChanged.connect(_on_hint_changed)
 	sim.events.RunFailed.connect(_on_run_failed)
@@ -246,8 +258,10 @@ func SyncMeta(meta_ref: Dictionary) -> void:
 func SetSpeedMult(mult: float) -> void:
 	_speed_mult = mult
 	if _speed_button != null:
-		_speed_button.text = "2× (C)" if mult > 1.5 else "1× (C)"
+		_speed_button.text = "%s× (C)" % DebugPanel._fmt_speed(mult)
 		_speed_button.set_pressed_no_signal(mult > 1.5)
+	if debug_panel != null:
+		debug_panel.SetSpeedHighlight(mult)
 
 
 ## 更新底部轻量的「场强 / 放置探针」条。传空文本则隐藏。
@@ -368,7 +382,7 @@ func Refresh(dt: float) -> void:
 		var stage := 2
 		if kind == "ghost" and _codex != null:
 			stage = _codex.GhostIntelStage(type_id)
-		card.SyncState(def, cost, unlocked, sim.economy.CanAfford(cost), lock_wave, stage)
+		card.SyncState(def, cost, unlocked, sim.CanAffordBuild(kind, type_id), lock_wave, stage)
 		var role := String(def.get("role", ""))
 		var lock_note := ("\n[第 %d 波清空后解锁]" % lock_wave) if (not unlocked and lock_wave > 0) else ""
 		if kind == "ghost" and stage < 2:
@@ -432,7 +446,27 @@ func Refresh(dt: float) -> void:
 
 	if _tut_button != null:
 		_tut_t += dt
-		_tut_button.modulate = Color(1, 1, 1, 0.72 + 0.28 * (0.5 + 0.5 * sin(_tut_t * 4.0)))
+		_tut_button.modulate = Color(1, 1, 1, 0.78 + 0.22 * (0.5 + 0.5 * sin(_tut_t * 5.0)))
+	if tutorial_guide != null:
+		tutorial_guide.Tick(dt)
+		var tut_exp := tutorial_guide.IsExpanded()
+		if _gaze_panel != null:
+			var gx := 418.0 if tut_exp else 16.0
+			if absf(_gaze_panel.offset_left - gx) > 1.0:
+				_gaze_panel.offset_left = gx
+				_gaze_panel.offset_right = gx + 350.0
+		if _inspector != null:
+			var ix := 418.0 if tut_exp else 16.0
+			if absf(_inspector.offset_left - ix) > 1.0:
+				_inspector.offset_left = ix
+				_inspector.offset_right = ix + 390.0
+		if _lab_bar != null:
+			var lx := -382.0 if tut_exp else -420.0
+			if absf(_lab_bar.offset_left - lx) > 1.0:
+				_lab_bar.offset_left = lx
+				_lab_bar.offset_right = lx + 840.0
+	if debug_panel != null:
+		debug_panel.Tick(dt, _speed_mult)
 
 
 func SetSelected(type_id: String) -> void:
@@ -743,8 +777,8 @@ func _set_play_ui_visible(on: bool) -> void:
 		_reticle_tag.visible = false
 	if _gaze_panel != null and not on:
 		_gaze_panel.visible = false
-	if not on:
-		_tut.visible = false
+	if not on and tutorial_guide != null:
+		tutorial_guide.visible = false
 
 
 func HideIntro() -> void:
@@ -1261,17 +1295,39 @@ func _build_top_bar() -> void:
 	journal.text = "手记 (J)"
 	journal.tooltip_text = "打开工场手记与图鉴（J）"
 	journal.focus_mode = Control.FOCUS_NONE
-	journal.custom_minimum_size = Vector2(80, 38)
+	journal.custom_minimum_size = Vector2(78, 38)
 	journal.add_theme_font_size_override("font_size", 13)
 	journal.pressed.connect(func(): ToggleCodex())
 	UiMotion.AttachButtonJuice(journal)
 	btn_row.add_child(journal)
 
+	_tut_top_btn = Button.new()
+	_tut_top_btn.text = "✦ 教程"
+	_tut_top_btn.tooltip_text = "打开 / 重播详尽的新手实战教程"
+	_tut_top_btn.focus_mode = Control.FOCUS_NONE
+	_tut_top_btn.custom_minimum_size = Vector2(72, 38)
+	_tut_top_btn.add_theme_font_size_override("font_size", 13)
+	_tut_top_btn.add_theme_color_override("font_color", Palette.WARN)
+	_tut_top_btn.pressed.connect(func(): TutorialReplayRequested.emit())
+	UiMotion.AttachButtonJuice(_tut_top_btn)
+	btn_row.add_child(_tut_top_btn)
+
+	_debug_top_btn = Button.new()
+	_debug_top_btn.text = "DBG"
+	_debug_top_btn.tooltip_text = "开关 Debug 调试控制台（快捷键 F1 或 ` ）"
+	_debug_top_btn.focus_mode = Control.FOCUS_NONE
+	_debug_top_btn.custom_minimum_size = Vector2(54, 38)
+	_debug_top_btn.add_theme_font_size_override("font_size", 12)
+	_debug_top_btn.add_theme_color_override("font_color", DebugPanel.ACCENT.lightened(0.15))
+	_debug_top_btn.pressed.connect(func(): DebugToggleRequested.emit())
+	UiMotion.AttachButtonJuice(_debug_top_btn)
+	btn_row.add_child(_debug_top_btn)
+
 	var menu_btn := Button.new()
 	menu_btn.text = "菜单"
 	menu_btn.tooltip_text = "设置、帮助、重开与返回选夜（Esc）"
 	menu_btn.focus_mode = Control.FOCUS_NONE
-	menu_btn.custom_minimum_size = Vector2(68, 38)
+	menu_btn.custom_minimum_size = Vector2(64, 38)
 	menu_btn.add_theme_font_size_override("font_size", 13)
 	menu_btn.pressed.connect(func(): ToggleMenu())
 	UiMotion.AttachButtonJuice(menu_btn)
@@ -1959,63 +2015,118 @@ func PlayDiscoveryBanner(ghost_name: String, summary: String) -> void:
 
 
 func _build_tutorial() -> void:
-	_tut = _panel()
-	_place(_tut, 0, 0, 0, 0, 16, 100, 336, 300)
-	_tut.visible = false
-	_root.add_child(_tut)
-
-	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 8)
-	_tut.add_child(col)
-	_tut_step_label = _label("新手引导 · 1 / 4", 13, Palette.ACCENT, true)
-	col.add_child(_tut_step_label)
-	_tut_text = _label("", 15, Palette.TEXT)
-	_tut_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_tut_text.custom_minimum_size = Vector2(290, 108)
-	col.add_child(_tut_text)
-	var skip := Button.new()
-	skip.text = "跳过引导"
-	skip.focus_mode = Control.FOCUS_NONE
-	skip.custom_minimum_size = Vector2(0, 30)
-	skip.pressed.connect(func(): TutorialSkipped.emit())
-	col.add_child(skip)
+	tutorial_guide = TutorialGuide.new()
+	tutorial_guide.Setup(_bold, _display, _mono)
+	tutorial_guide.NextRequested.connect(func(): TutorialNextRequested.emit())
+	tutorial_guide.PrevRequested.connect(func(): TutorialPrevRequested.emit())
+	tutorial_guide.StepJumpRequested.connect(func(step: int): TutorialStepJumpRequested.emit(step))
+	tutorial_guide.SkipRequested.connect(func(): TutorialSkipped.emit())
+	tutorial_guide.GoNight1Requested.connect(func(): TutorialGoNight1Requested.emit())
+	_root.add_child(tutorial_guide)
+	_tut = tutorial_guide
 
 
-const TUTORIAL_TEXTS := [
-	"选底部的「顶足机关」，放到翘脚鬼翘起的脚边（发光标记）。R 可以旋转朝向，看到「顶住脚 ✓」再落子。",
-	"按住地上发光的充能鬼晶，拖到机关上松手（也可点晶再点机关）；满槽机关拖晶可直接一键互换。",
-	"机关顶起鬼的脚后，鬼立正并发出脉冲——热力图亮起，金色边线即清场线。",
-	"守住这一波（准备好了可按 F 提前开波）。漏 10 只才输；右侧「下一波」预告来向。",
-]
+func _build_debug_panel() -> void:
+	debug_panel = DebugPanel.new()
+	debug_panel.Setup(sim, _bold, _mono)
+	debug_panel.Closed.connect(func(): DebugToggleRequested.emit())
+	debug_panel.ToggleChanged.connect(func(key: String, on: bool): DebugFlagChanged.emit(key, on))
+	debug_panel.ActionRequested.connect(func(action: String, payload: Variant): DebugActionRequested.emit(action, payload))
+	_root.add_child(debug_panel)
 
 
-func ShowTutorialStep(step: int) -> void:
-	if _tut == null or step < 0 or step >= TUTORIAL_TEXTS.size():
+## 展示新手教程指定步骤（0..7），附带动态勾选子目标与诊断提示。
+func ShowTutorialStep(step: int, task_states: Array = [], status_note: String = "", not_night1: bool = false) -> void:
+	if tutorial_guide == null:
 		return
-	_tut_step_label.text = "新手引导 · %d / %d" % [step + 1, TUTORIAL_TEXTS.size()]
-	_tut_text.text = String(TUTORIAL_TEXTS[step])
-	_tut.visible = true
+	tutorial_guide.ShowStep(step, task_states, status_note, not_night1)
+
+
+## 刷新当前步骤的子任务勾选与提示，不重新播切步入场动画。
+func UpdateTutorialTasks(task_states: Array, status_note: String = "") -> void:
+	if tutorial_guide != null and tutorial_guide.IsActive():
+		tutorial_guide.SetTaskStates(task_states, status_note)
 
 
 func HideTutorial() -> void:
-	if _tut != null:
-		_tut.visible = false
+	if tutorial_guide != null:
+		tutorial_guide.HideGuide()
 	ClearBuildHighlight()
 
 
-func HighlightBuild(type_id: String) -> void:
+func HighlightBuild(type_id: String, callout_text: String = "") -> void:
 	ClearBuildHighlight()
 	var card: Control = _buttons.get(type_id)
 	if card == null:
 		return
 	_tut_button = card
+	if tutorial_guide != null:
+		var tip := callout_text if not callout_text.is_empty() else ("▼ 点这里选「%s」" % GameData.DisplayName(type_id))
+		tutorial_guide.HighlightControl(card, tip, Palette.WARN)
+
+
+## 高亮任意命名 HUD 目标（"view_button" / "lab_start" / "lab_refill" / "right_panel" / "build:<id>"）。
+func HighlightTarget(target_name: String, callout_text: String = "", accent: Color = Palette.WARN) -> void:
+	ClearBuildHighlight()
+	if target_name.is_empty():
+		return
+	if target_name.begins_with("build:"):
+		HighlightBuild(target_name.substr("build:".length()), callout_text)
+		return
+	var ctrl: Control = null
+	match target_name:
+		"view_button":
+			ctrl = _view_button
+		"lab_start":
+			ctrl = _lab_start_btn if (_lab_bar != null and _lab_bar.visible and _lab_start_btn != null) else _skip_prep_button
+		"lab_refill":
+			ctrl = _lab_refill_btn if (_lab_bar != null and _lab_bar.visible and _lab_refill_btn != null and _lab_refill_btn.visible) else null
+		"right_panel":
+			ctrl = _right_panel
+	if ctrl != null and tutorial_guide != null:
+		tutorial_guide.HighlightControl(ctrl, callout_text, accent)
 
 
 func ClearBuildHighlight() -> void:
-	if _tut_button == null:
-		return
-	_tut_button.modulate = Color.WHITE
-	_tut_button = null
+	if _tut_button != null:
+		_tut_button.modulate = Color.WHITE
+		_tut_button = null
+	if tutorial_guide != null:
+		tutorial_guide.ClearHighlight()
+
+
+## 新手教程全部通关时的醒目祝贺横幅。
+func PlayTutorialCompleteBanner() -> void:
+	_play_clear_fx("✦ 新手教程完成！")
+	ShowToast("✦ 恭喜掌握鬼工厂核心玩法！继续守完本夜，探索更多怪机器吧！")
+	UiMotion.ShimmerSweep(_toast_panel, Color(1.0, 0.85, 0.42, 0.60), 0.70)
+
+
+## 开关 Debug 调试面板并同步顶栏与菜单按钮状态。
+func SetDebugOpen(on: bool) -> void:
+	if debug_panel != null:
+		debug_panel.SetOpen(on)
+	if _menu_debug_check != null:
+		_menu_debug_check.set_pressed_no_signal(on)
+	if _debug_top_btn != null:
+		_debug_top_btn.text = "DBG●" if on else "DBG"
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(DebugPanel.ACCENT.r, DebugPanel.ACCENT.g, DebugPanel.ACCENT.b, 0.30 if on else 0.10)
+		sb.border_color = DebugPanel.ACCENT if on else Color(DebugPanel.ACCENT.r, DebugPanel.ACCENT.g, DebugPanel.ACCENT.b, 0.42)
+		sb.set_border_width_all(2 if on else 1)
+		sb.set_corner_radius_all(8)
+		_debug_top_btn.add_theme_stylebox_override("normal", sb)
+		_debug_top_btn.add_theme_stylebox_override("hover", sb)
+
+
+func IsDebugOpen() -> bool:
+	return debug_panel != null and debug_panel.IsOpen()
+
+
+func SyncDebugState(hover_cell: Vector2i, selected_cell: Vector2i, cam_summary: String) -> void:
+	if debug_panel != null:
+		debug_panel.UpdateContext(hover_cell, selected_cell, cam_summary)
+		debug_panel.SyncFlags()
 
 
 func _build_toast() -> void:
@@ -2096,8 +2207,8 @@ func _build_intro() -> void:
 
 	var center := VBoxContainer.new()
 	center.alignment = BoxContainer.ALIGNMENT_CENTER
-	center.add_theme_constant_override("separation", 14)
-	_place(center, 0.5, 0.5, 0.5, 0.5, -240, -240, 240, 220)
+	center.add_theme_constant_override("separation", 12)
+	_place(center, 0.5, 0.5, 0.5, 0.5, -240, -268, 240, 268)
 	_intro_home.add_child(center)
 
 	var title := _display_label("鬼  工  厂", 76, Palette.TEXT)
@@ -2152,6 +2263,28 @@ func _build_intro() -> void:
 	UiMotion.AttachButtonJuice(select_btn, 1.03)
 	menu_col.add_child(select_btn)
 
+	var intro_tut_btn := Button.new()
+	intro_tut_btn.text = "✦ 新手教程（8 步详尽实战）"
+	intro_tut_btn.focus_mode = Control.FOCUS_NONE
+	intro_tut_btn.custom_minimum_size = Vector2(330, 44)
+	intro_tut_btn.add_theme_font_size_override("font_size", 14)
+	var itsb := StyleBoxFlat.new()
+	itsb.bg_color = Color(0.16, 0.11, 0.04, 0.94)
+	itsb.border_color = Palette.WARN
+	itsb.set_border_width_all(2)
+	itsb.set_corner_radius_all(8)
+	itsb.shadow_color = Color(Palette.WARN.r, Palette.WARN.g, Palette.WARN.b, 0.28)
+	itsb.shadow_size = 8
+	var itsb_h := itsb.duplicate() as StyleBoxFlat
+	itsb_h.bg_color = Color(0.24, 0.16, 0.05, 0.98)
+	intro_tut_btn.add_theme_stylebox_override("normal", itsb)
+	intro_tut_btn.add_theme_stylebox_override("hover", itsb_h)
+	intro_tut_btn.add_theme_color_override("font_color", Palette.WARN.lightened(0.18))
+	intro_tut_btn.add_theme_color_override("font_hover_color", Color(1.0, 0.97, 0.88))
+	intro_tut_btn.pressed.connect(func(): IntroTutorialRequested.emit())
+	UiMotion.AttachButtonJuice(intro_tut_btn, 1.03)
+	menu_col.add_child(intro_tut_btn)
+
 	var sub_btns := HBoxContainer.new()
 	sub_btns.add_theme_constant_override("separation", 10)
 	menu_col.add_child(sub_btns)
@@ -2184,6 +2317,16 @@ func _build_intro() -> void:
 	_intro_progress = _mono_label("标准夜已守住 0 / 4  ·  工场手记 0 / 8", 12, Palette.MUTED)
 	_place(_intro_progress, 0, 1, 0, 1, 28, -42, 540, -18)
 	_intro_home.add_child(_intro_progress)
+
+	var intro_dbg_btn := Button.new()
+	intro_dbg_btn.text = "⚙ 调试模式 (F1)"
+	intro_dbg_btn.focus_mode = Control.FOCUS_NONE
+	intro_dbg_btn.add_theme_font_size_override("font_size", 12)
+	intro_dbg_btn.add_theme_color_override("font_color", DebugPanel.ACCENT.lightened(0.18))
+	_place(intro_dbg_btn, 1, 1, 1, 1, -264, -48, -134, -14)
+	intro_dbg_btn.pressed.connect(func(): DebugToggleRequested.emit())
+	UiMotion.AttachButtonJuice(intro_dbg_btn)
+	_intro_home.add_child(intro_dbg_btn)
 
 	_intro_mute_btn = Button.new()
 	_intro_mute_btn.text = "音效：开"
@@ -2594,7 +2737,7 @@ func _build_menu() -> void:
 
 	var panel := _panel()
 	_menu_panel = panel
-	_place(panel, 0.5, 0.5, 0.5, 0.5, -240, -250, 240, 250)
+	_place(panel, 0.5, 0.5, 0.5, 0.5, -240, -280, 240, 280)
 	_menu.add_child(panel)
 
 	var col := VBoxContainer.new()
@@ -2644,6 +2787,15 @@ func _build_menu() -> void:
 		ShakeToggled.emit(on)
 	)
 	col.add_child(_menu_shake_check)
+
+	_menu_debug_check = CheckButton.new()
+	_menu_debug_check.text = "调试模式 · Debug 控制台 (F1 / `)"
+	_menu_debug_check.focus_mode = Control.FOCUS_NONE
+	_menu_debug_check.add_theme_color_override("font_color", DebugPanel.ACCENT.lightened(0.18))
+	_menu_debug_check.toggled.connect(func(_on: bool):
+		DebugToggleRequested.emit()
+	)
+	col.add_child(_menu_debug_check)
 
 	col.add_child(_hline())
 
@@ -2699,6 +2851,17 @@ func _build_menu() -> void:
 	)
 	row2.add_child(btn_restart)
 
+	var btn_tut_menu := Button.new()
+	btn_tut_menu.text = "✦ 重看详尽新手教程"
+	btn_tut_menu.focus_mode = Control.FOCUS_NONE
+	btn_tut_menu.custom_minimum_size = Vector2(0, 36)
+	btn_tut_menu.add_theme_color_override("font_color", Palette.WARN)
+	btn_tut_menu.pressed.connect(func():
+		_menu.visible = false
+		TutorialReplayRequested.emit()
+	)
+	col.add_child(btn_tut_menu)
+
 	var btn_title := Button.new()
 	btn_title.text = "返回选夜界面"
 	btn_title.focus_mode = Control.FOCUS_NONE
@@ -2719,6 +2882,8 @@ func _sync_settings_controls() -> void:
 		_menu_mute_check.set_pressed_no_signal(_muted)
 	if _menu_shake_check != null:
 		_menu_shake_check.set_pressed_no_signal(_shake_enabled)
+	if _menu_debug_check != null:
+		_menu_debug_check.set_pressed_no_signal(IsDebugOpen())
 
 
 func _build_help() -> void:
@@ -2758,6 +2923,7 @@ func _build_help() -> void:
 		["F / C / Tab", "F 提前开波 · C 切换 1×/2× 倍速 · Tab / G 随时互切第一人称与上帝俯视"],
 		["1-9 B N 0", "快捷选中底部图纸卡 · WASD 走动/平移 · Q/E 转向/旋转 · 滚轮凑近/缩放 · Home 复位"],
 		["J / H / Esc", "J 打开工场手记 · H 打开本说明 · Esc 返回 / 打开工场菜单"],
+		["F1 / `", "开关 Debug 调试模式（无敌 / 无限资源 / 刷怪 / 切关 / 倍速 / 实时监视）"],
 	]
 	for row in rows:
 		var line := HBoxContainer.new()
