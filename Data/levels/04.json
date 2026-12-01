@@ -4,7 +4,7 @@
   "subtitle": "新鬼：锚鬼、撑鬼与守夜钟 · 双支撑巨构 · 异频调谐",
   "badge": "新鬼：锚鬼/撑鬼/守夜钟 · 终夜",
   "featured_ghosts": ["anchor", "prop", "toll"],
-  "next_level": "",
+  "next_level": "05",
   "start_zoom": 3,
   "grid": { "w": 19, "h": 19 },
   "buildable": { "x": 6, "y": 6, "w": 7, "h": 7 },
@@ -20,8 +20,9 @@
   "unlocks": [
     "waver", "swing", "lantern", "hum", "toll", "relay", "anchor",
     "hammer", "prop", "pendulum",
-    "pusher", "crank", "tuner", "amp", "reach",
-    "belt", "express", "arm", "hand", "crystal", "cell"
+    "pusher", "crank", "lifter", "tuner", "amp", "reach",
+    "gantry",
+    "belt", "express", "elevator", "arm", "hand", "crystal", "cell"
   ],
   "initial": [
     { "kind": "mechanism", "type": "crank", "cell": [6, 7], "facing": 0 },

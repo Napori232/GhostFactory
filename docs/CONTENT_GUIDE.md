@@ -9,14 +9,16 @@
 
 ```
 Data/
-  game.json               全局调参
-  content.json             建造栏顺序 + 关卡列表（新内容必须在这里登记）
-  ghosts/<id>.json         鬼
-  mechanisms/<id>.json     鬼能机关
-  belts/<id>.json          传送带
-  swappers/<id>.json       搬运手 / 装卸臂
-  crystals/<id>.json       鬼晶
-  levels/<id>.json         关卡
+  game.json               全局调参（含 max_layers / layer_height / vertical_strike_bonus）
+  content.json            建造栏顺序 + 关卡列表（新内容必须在这里登记）
+  art.json                美术零代码资产映射与命名约定（详见 Assets/Art/ART_GUIDE.md）
+  ghosts/<id>.json        鬼
+  mechanisms/<id>.json    鬼能机关（含 effect = "lift" 顶升机关）
+  decks/<id>.json         高架承重机架（龙门机架）
+  belts/<id>.json         传送带与垂直升降梯（vertical = 1）
+  swappers/<id>.json      搬运手 / 装卸臂
+  crystals/<id>.json      鬼晶
+  levels/<id>.json        关卡（支持 max_layers / initial_decks / initial[].layer）
 ```
 
 文件名必须等于 `id`（例：`ghosts/waver.json` 里 `"id": "waver"`）。
@@ -203,9 +205,16 @@ Data/
 |---|---|---|---|
 | `push`（默认） | 顶住一只鬼的脚 / 身体 | `reach`、`force`、`lever`、`head_radius` | 顶足机关 |
 | `crank` | 沿朝向的一条线段顶脚，可同时顶多只 | `reach`、`min_reach`、`head_radius` | 长撬机关 |
+| `lift` | 穿过上方龙门机架，垂直顶起正上方 `(cell, layer+1)` 的鬼 | `force`、`lever`、`push_period` | 顶升机关 |
 | `tune` | 把半径内鬼的周期改写成 `target_period` | `target_period`、`effect_radius` | 节拍机关 |
 | `amp` | 放大半径内鬼的脉冲振幅 | `amplitude_mult`、`effect_radius` | 共鸣腔 |
 | `reach` | 延长半径内鬼的射程 | `range_mult`、`effect_radius` | 传声筒 |
+
+### 2.4 龙门机架 `Data/decks/<id>.json` 与垂直升降梯
+
+- **承重机架**（如 `Data/decks/gantry.json`）：仅需 `id`、`name`、`cost`、`proverb`、`role`、`geometry`。建在 `layer >= 1`，为高层实体提供承重台面而不阻塞底层物流。
+- **垂直升降梯**（`Data/belts/elevator.json`）：在普通传送带字段上加 `"vertical": 1`，将带面上的鬼晶垂直送上 `(cell, layer + 1)`。
+- **关卡预置立体结构**：在关卡 JSON 里可通过 `max_layers` 设定允许叠放层数，用 `initial_decks` 预置高架机架，并在 `initial` / `initial_crystals` 条目中加 `"layer": 1`（或 `2`）指定出生楼层（参考 `Data/levels/05.json`）。
 
 - 所有 effect 都吃同一个插槽与同一个耗能周期（`push_period` / `energy_per_push`）；
 - `tune` / `amp` / `reach` **只在有电时生效**，失电立刻还原——所以「改鬼的机关」自己也要喂；

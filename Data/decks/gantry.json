@@ -1,0 +1,13 @@
+{
+  "id": "gantry",
+  "name": "龙门机架",
+  "proverb": "四角撑地，头顶再开一层工场——下层的带与机关照常穿行。",
+  "role": "立体结构 · 架空承重台",
+  "cost": 3,
+  "geometry": {
+    "color": "#587892",
+    "trim": "#6be8d2",
+    "pillar_radius": 0.055,
+    "deck_thickness": 0.10
+  }
+}

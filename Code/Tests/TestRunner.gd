@@ -87,6 +87,14 @@ func _ready() -> void:
 	_run("双页主界面与按难度独立关卡进度", Test_TwoPageIntroAndDifficultyProgress)
 	_run("详尽新手教程：8 步引导卡 / 聚焦高亮 / 3D 双信标 / 防遮挡", Test_TutorialGuideUI)
 	_run("Debug 调试模式：无敌 / 免费建 / 无限电 / 全图可建 / 跳波 / 控制台 UI", Test_DebugModeAPI)
+	_run("Z 轴立体结构：龙门机架承重 / 底层不阻塞 / 自顶向下拆除不变量", Test_VerticalDeckSupport)
+	_run("Z 轴垂直发力：顶升机关穿架顶鬼 / 立体双支撑唤醒锚鬼", Test_VerticalLifterAndAnchor)
+	_run("Z 轴高空俯砸：二层锤鬼越边重击一层摆锤（1.45× 重力加成）", Test_VerticalHammerDropStrike)
+	_run("Z 轴立体物流：升降梯上送 / 高空传送带悬边直落 / 跨层搬运", Test_VerticalLogistics)
+	_run("Z 轴 3D 波形场：上下叠鬼越清场线 / 高层俯射加成 / 跨层机关改鬼", Test_VerticalWaveField)
+	_run("Z 轴快照回溯：机架与多层实体 ID / 占用表完整还原", Test_VerticalSnapshot)
+	_run("第五夜：叠构高塔立体示范机关与五波零漏通关", Test_Level05Run)
+	_run("美术零代码接入管线、层切透视与 HUD 楼层控制", Test_ArtRegistryAndHudLayers)
 
 	print("")
 	for line in _messages:
@@ -1756,7 +1764,7 @@ func Test_HeldSlot() -> void:
 
 
 func Test_HudModes() -> void:
-	# 锁 UI 状态：平视全景把右栏让给地图；幽灵视角只留读数条；回上帝视角恢复。
+	# 锁 UI 状态：全程不显示冗余的右侧共振指数面板；提示条右侧铺满；清场/共振不弹丑文字横幅；结算面板按钮永远在屏内且响应快捷键。
 	var sim := _new_sim("01")
 	var hud := Hud.new()
 	add_child(hud)
@@ -1764,17 +1772,19 @@ func Test_HudModes() -> void:
 	hud.HideIntro()
 	hud.Refresh(0.016)
 	var budget_before := int(hud._budget_value.text)
+	Check(not hud._right_panel.visible, "默认游玩不显示右侧共振指数面板")
+	CheckNear(hud._hint_panel.offset_right, -16.0, "去掉右栏后底部提示条顺畅铺到右缘", 0.5)
 	hud.SetPlanMode(true)
 	Check(hud._plan_bar.visible, "平视全景显示顶部平视条")
-	Check(not hud._right_panel.visible, "平视全景收起右侧读数面板")
+	Check(not hud._right_panel.visible, "平视全景不显示右侧读数面板")
 	Check(hud._build_bar.visible, "平视全景保留建造栏")
 	Check(hud._hint_panel.visible, "平视全景保留秘书鬼提示")
 	hud.SetPlanMode(false)
 	Check(not hud._plan_bar.visible, "退出平视全景收起平视条")
-	Check(hud._right_panel.visible, "退出平视全景恢复右侧读数")
+	Check(not hud._right_panel.visible, "退出平视全景保持不显示右侧读数")
 	hud.SetEyeMode(true)
 	Check(hud._build_bar.visible, "第一人称保留建造栏（可近距观察与操作）")
-	Check(hud._right_panel.visible, "第一人称保留右侧共振读数")
+	Check(not hud._right_panel.visible, "第一人称保持不显示右侧共振读数")
 	Check(hud._eye_bar.visible, "第一人称显示底部操作条")
 	Check(hud._reticle.visible, "第一人称显示中心准星")
 	hud.SetGazeTarget(Vector2i(3, 8), false, false)
@@ -1783,7 +1793,7 @@ func Test_HudModes() -> void:
 	Check(not hud._eye_bar.visible, "切回俯视布局收起第一人称操作条")
 	Check(not hud._reticle.visible, "切回俯视布局收起中心准星")
 	Check(hud._build_bar.visible, "俯视布局保留建造栏")
-	Check(hud._right_panel.visible, "俯视布局保留右侧读数")
+	Check(not hud._right_panel.visible, "俯视布局保持不显示右侧读数")
 	# 手持 / 放下：槽位与提示条要同步让位 / 复位（G6a/G6b 的布局状态）。
 	sim.PickCrystal(Vector2i(5, 8))
 	hud.Refresh(0.016)
@@ -1798,6 +1808,32 @@ func Test_HudModes() -> void:
 	hud.Refresh(0.016)
 	CheckEq(int(hud._budget_value.text), sim.economy.budget, "建造后 HUD 预算立即更新")
 	Check(int(hud._budget_value.text) < budget_before, "预算确实减少了")
+
+	# 清场击杀 & 机器共振：绝不弹出「一拱全爆」/「机器共振」文字横幅或「共振波段」Toast！
+	hud._toast_panel.visible = false
+	sim.events.EnemyKilled.emit(999, Vector2.ZERO, true)
+	Check(not hud._banner.visible, "清场线击杀不显示「一拱全爆」大字横幅")
+	sim.events.ResonanceBurst.emit(Vector2.ZERO, 3.5, 6.0)
+	Check(not hud._banner.visible, "机器共振不显示「机器共振」大字横幅")
+	Check(not hud._toast_panel.visible, "机器共振不弹出「共振波段」文字 Toast")
+
+	# 关卡通关结算面板：高度严格受控不把按钮顶出屏幕，支持菜单叠层、Debug 自动折叠与 Enter 主按钮触发！
+	hud.SetDebugOpen(true)
+	var next_called := [""]
+	hud.NextLevelRequested.connect(func(lid: String): next_called[0] = lid)
+	sim.DebugForceWin()
+	Check(hud.IsOverlayOpen(), "通关后结算面板可见")
+	Check(hud._overlay_panel.size.y <= 520.0, "结算面板高度受控，绝不把底部按钮顶出屏幕")
+	Check(hud._overlay_button.visible and hud._overlay_endless_btn.visible and hud._overlay_title_btn.visible, "结算面板所有操作按钮均可见")
+	Check(hud.debug_panel._collapsed, "结算面板出现时 Debug 面板自动折叠防遮挡")
+	# 结算界面按 Esc 弹出菜单在最顶层，此时 Enter 不误触结算主按钮；关掉菜单后再按 Enter 正常进入下一夜！
+	hud.ToggleMenu()
+	Check(hud._menu.visible, "结算面板上方可正常弹出工场菜单")
+	Check(not hud.TriggerOverlayPrimary(), "菜单打开时不误触结算主按钮")
+	Check(hud.CloseTopModal(), "Esc 关闭顶层菜单")
+	Check(not hud._menu.visible and hud.IsOverlayOpen(), "关闭菜单后回到结算面板")
+	Check(hud.TriggerOverlayPrimary(), "结算面板支持 Enter 触发下一夜")
+	CheckEq(next_called[0], "02", "Enter 正确触发进入第二夜信号")
 	hud.free()
 
 
@@ -1843,12 +1879,13 @@ func Test_BalanceCurve() -> void:
 		for row in by_level[id]:
 			if bool(row["boss"]):
 				boss_peaks[String(id)] = float(row["eff_hp"])
-	Check(boss_peaks.has("01") and boss_peaks.has("02") and boss_peaks.has("03") and boss_peaks.has("04"), "四夜都有 boss 峰值")
-	if boss_peaks.has("01") and boss_peaks.has("02") and boss_peaks.has("03") and boss_peaks.has("04"):
+	Check(boss_peaks.has("01") and boss_peaks.has("02") and boss_peaks.has("03") and boss_peaks.has("04") and boss_peaks.has("05"), "五夜都有 boss 峰值")
+	if boss_peaks.has("01") and boss_peaks.has("02") and boss_peaks.has("03") and boss_peaks.has("04") and boss_peaks.has("05"):
 		Check(float(boss_peaks["01"]) < float(boss_peaks["02"]), "boss 包络上行：01 < 02")
 		Check(float(boss_peaks["02"]) < float(boss_peaks["03"]), "boss 包络上行：02 < 03")
 		Check(float(boss_peaks["03"]) < float(boss_peaks["04"]), "boss 包络上行：03 < 04")
-		Check(float(boss_peaks["04"]) <= 2000.0, "boss 包络有天花板（%.0f ≤ 2000）" % float(boss_peaks["04"]))
+		Check(float(boss_peaks["04"]) < float(boss_peaks["05"]), "boss 包络上行：04 < 05")
+		Check(float(boss_peaks["05"]) <= 2000.0, "boss 包络有天花板（%.0f ≤ 2000）" % float(boss_peaks["05"]))
 
 	# 第三夜的参考机器（约 300 预算）必须在整夜的预算之内
 	Check(BalanceAudit.TotalBudget("03") >= 300, "第三夜总预算放得下参考机器（%d）" % BalanceAudit.TotalBudget("03"))
@@ -2454,16 +2491,18 @@ func Test_TwoPageIntroAndDifficultyProgress() -> void:
 	hud.ShowIntro()
 
 	# 2. 双页切换：默认进入极简主页，点选关页切换到第 2 页，Esc 回到第 1 页
+	var total_n := GameData.LevelIds().size()
+	CheckEq(total_n, 5, "关卡总数包含五夜（01..05）")
 	Check(hud._intro_home.visible and not hud._intro_select.visible, "开始界面默认落到极简主页面（第 1 页）")
 	hud.ShowStageSelect("")
 	Check(hud._intro_select.visible and not hud._intro_home.visible, "进入独立的关卡与难度选择页（第 2 页）")
-	CheckEq(hud._sel_diff_progress.text, "1 / 4 夜", "标准夜进度显示 1 / 4 夜")
+	CheckEq(hud._sel_diff_progress.text, "1 / %d 夜" % total_n, "标准夜进度显示 1 / %d 夜" % total_n)
 	CheckEq((hud._intro_tags["01"] as Label).text, "✓ 本难度已守住", "标准夜 01 卡显示本难度已守住")
 	Check((hud._intro_stats["01"] as Label).text.find("预算 50") >= 0, "标准夜 01 预算为 50")
 
 	# 3. 切到紧箍夜：横幅、进度、卡面预算、通关态完全独立变化
 	hud.ShowStageSelect("tight")
-	CheckEq(hud._sel_diff_progress.text, "0 / 4 夜", "紧箍夜进度独立为 0 / 4 夜（不把标准夜通关算进来）")
+	CheckEq(hud._sel_diff_progress.text, "0 / %d 夜" % total_n, "紧箍夜进度独立为 0 / %d 夜（不把标准夜通关算进来）" % total_n)
 	CheckEq((hud._intro_tags["01"] as Label).text, "标准已通 · 待挑战", "紧箍夜 01 卡明确标出标准已通·待挑战")
 	Check((hud._intro_stats["01"] as Label).text.find("预算 35") >= 0, "紧箍夜 01 动态显示扣减 30% 后的预算 35")
 
@@ -2629,6 +2668,308 @@ func Test_DebugModeAPI() -> void:
 	ThemeFactory.ClearCache()
 
 
+func Test_VerticalDeckSupport() -> void:
+	var sim := _new_sim_custom(_test_level(9, 9))
+	var deck_events: Array = []
+	sim.events.DeckChanged.connect(func(c: Vector2i, l: int, built: bool): deck_events.append([c, l, built]))
+
+	# 1) 没有龙门机架时，禁止在 L1 悬空建鬼
+	var r_air := sim.Build("ghost", "waver", Vector2i(4, 4), 0, 1)
+	Check(not bool(r_air.get("ok", true)), "无承重机架时禁止在 L1 悬空建鬼")
+	CheckEq(String(r_air.get("reason", "")), "no_support", "返回 no_support")
+
+	# 2) 先在 L0 放传送带，再在正上方 L1 建龙门机架：机架绝不占 L0 格也不阻塞 L0 传送带
+	Check(bool(sim.Build("belt", "belt", Vector2i(4, 4), 0, 0).get("ok", false)), "在 (4,4,L0) 建传送带")
+	Check(bool(sim.Build("deck", "gantry", Vector2i(4, 4), 0, 1).get("ok", false)), "在有底层传送带的格正上方建 L1 龙门机架")
+	Check(sim.DeckAt(Vector2i(4, 4), 1) != null, "L1 龙门机架已登记在 deck_cells")
+	CheckEq(String(sim.CellEntity(Vector2i(4, 4), 0).get("kind", "")), Sim.KIND_BELT, "底层 L0 传送带完好无损")
+	Check(sim.cells.has(Vector2i(4, 4)), "sim.cells 仍同步反映 L0 占用")
+
+	# 3) 在 L1 机架上建翘脚鬼，验证 L0 与 L1 在同一平面格共存
+	Check(bool(sim.Build("ghost", "waver", Vector2i(4, 4), 0, 1).get("ok", false)), "在 L1 龙门机架上建造二层翘脚鬼")
+	CheckEq(String(sim.CellEntity(Vector2i(4, 4), 1).get("kind", "")), Sim.KIND_GHOST, "L1 格登记为鬼")
+	CheckEq(String(sim.CellEntity(Vector2i(4, 4), 0).get("kind", "")), Sim.KIND_BELT, "L0 格仍为传送带")
+
+	# 4) 在 (4,4,L2) 叠建第三层机架（依赖 L1 机架支撑）；空地直接建 L2 机架被拒
+	Check(not bool(sim.Build("deck", "gantry", Vector2i(5, 4), 0, 2).get("ok", true)), "无 L1 机架时禁止凭空建 L2 机架")
+	Check(bool(sim.Build("deck", "gantry", Vector2i(4, 4), 0, 2).get("ok", false)), "有 L1 机架支撑时可叠建 L2 机架")
+	Check(bool(sim.Build("ghost", "lantern", Vector2i(4, 4), 0, 2).get("ok", false)), "可在 L2 三层建灯笼鬼")
+
+	# 5) 自顶向下拆除守卫：L1 机架上有鬼且上方有 L2 机架，拒绝直接拆 L1 机架
+	var r_rm_l1 := sim.RemoveDeckAt(Vector2i(4, 4), 1)
+	Check(not bool(r_rm_l1.get("ok", true)), "L1 机架上有实体/上层机架时拒绝拆除")
+	var r_rm_l2 := sim.RemoveDeckAt(Vector2i(4, 4), 2)
+	Check(not bool(r_rm_l2.get("ok", true)), "L2 机架上有灯笼鬼时拒绝拆除")
+	CheckEq(String(r_rm_l2.get("reason", "")), "deck_occupied", "返回 deck_occupied")
+
+	# 逐层自顶向下拆除，检验 70% 返还与事件广播
+	Check(bool(sim.RemoveAt(Vector2i(4, 4), false, 2).get("ok", false)), "先拆 L2 灯笼鬼")
+	var budget_before := sim.economy.budget
+	Check(bool(sim.RemoveDeckAt(Vector2i(4, 4), 2).get("ok", false)), "再拆空的 L2 机架")
+	Check(sim.economy.budget > budget_before, "拆除机架返还 70% 预算")
+	Check(bool(sim.RemoveAt(Vector2i(4, 4), false, 1).get("ok", false)), "再拆 L1 翘脚鬼")
+	Check(bool(sim.RemoveDeckAt(Vector2i(4, 4), 1).get("ok", false)), "最后拆空的 L1 机架")
+	Check(sim.DeckAt(Vector2i(4, 4), 1) == null, "L1 机架已清空")
+	CheckEq(String(sim.CellEntity(Vector2i(4, 4), 0).get("kind", "")), Sim.KIND_BELT, "拆光上层后 L0 传送带仍完好")
+	Check(deck_events.size() >= 4, "DeckChanged 信号正确记录机架建/拆")
+
+
+func Test_VerticalLifterAndAnchor() -> void:
+	var sim := _new_sim_custom(_test_level(9, 9))
+	# 场景 A：L0 顶升机关穿过 L1 机架把正上方 L1 翘脚鬼顶立正并发脉冲
+	Check(bool(sim.Build("deck", "gantry", Vector2i(4, 4), 0, 1).get("ok", false)), "建 (4,4,L1) 龙门机架")
+	Check(bool(sim.Build("mechanism", "lifter", Vector2i(4, 4), 0, 0).get("ok", false)), "在底层建顶升机关")
+	var gw_r := sim.Build("ghost", "waver", Vector2i(4, 4), 0, 1)
+	Check(bool(gw_r.get("ok", false)), "在二层建翘脚鬼")
+	var gw: SimGhost = sim.ghosts[int(gw_r["id"])]
+	_power_cell(sim, Vector2i(4, 4), Vector2i(3, 4), 5.0)
+	_step_for(sim, 2.8)
+	Check(gw.standing, "L0 顶升机关穿过龙门机架将 L1 翘脚鬼顶至立正")
+	Check(gw.pulse_total >= 1, "L1 翘脚鬼在顶升机驱动下正常发出脉冲")
+
+	# 场景 B：立体双支撑唤醒 L1 锚鬼（下方 L0 顶升机 + 同层 L1 顶足机关 = 2 支撑！）
+	Check(bool(sim.Build("deck", "gantry", Vector2i(6, 4), 0, 1).get("ok", false)), "建 (6,4,L1) 机架")
+	Check(bool(sim.Build("deck", "gantry", Vector2i(7, 4), 0, 1).get("ok", false)), "建 (7,4,L1) 机架")
+	Check(bool(sim.Build("mechanism", "lifter", Vector2i(6, 4), 0, 0).get("ok", false)), "L0 顶升机在锚鬼正下方")
+	var ga_r := sim.Build("ghost", "anchor", Vector2i(6, 4), 0, 1)
+	Check(bool(ga_r.get("ok", false)), "L1 放锚鬼（需 2 支撑）")
+	var ga: SimGhost = sim.ghosts[int(ga_r["id"])]
+	Check(bool(sim.Build("mechanism", "pusher", Vector2i(7, 4), 2, 1).get("ok", false)), "L1 锚鬼东侧放同层顶足机关")
+	# 只开下方顶升机：1 个支撑不够锚鬼立正
+	_power_cell(sim, Vector2i(6, 4), Vector2i(6, 5), 5.0)
+	_step_for(sim, 1.5)
+	Check(not ga.standing, "仅单个 L0 顶升机支撑不足以立正锚鬼")
+	CheckEq(ga.last_contacts, 1, "锚鬼准确统计到来自正下方顶升机的 1 个支撑")
+	# 再给同层 L1 顶足机关插晶 → 2 支撑瞬间立正发脉冲！
+	var sc := sim.DebugSpawnChargedCrystal(Vector2i(7, 5), "crystal", 0)
+	Check(bool(sc.get("ok", false)), "生成第二颗满电鬼晶")
+	Check(bool(sim.PickCrystal(sc["cell"], int(sc["layer"])).get("ok", false)), "拿起鬼晶")
+	Check(bool(sim.InsertHeld(Vector2i(7, 4), 1).get("ok", false)), "插入 L1 顶足机关")
+	_step_for(sim, 3.0)
+	Check(ga.last_contacts >= 2, "锚鬼同时获得底部顶升机 + 同层顶足的 2 处支撑")
+	Check(ga.standing and ga.pulse_total >= 1, "立体双支撑成功唤醒 L1 锚鬼发脉冲")
+
+
+func Test_VerticalHammerDropStrike() -> void:
+	var sim := _new_sim_custom(_test_level(9, 9))
+	# L1 (4,4) 顶足向东推倒 L1 (5,4) 锤鬼；L1 (6,4) 悬空 → 锤鬼高空俯砸正下偏东 L0 (6,4) 的摆锤鬼！
+	Check(bool(sim.Build("deck", "gantry", Vector2i(4, 4), 0, 1).get("ok", false)), "建 (4,4,L1) 机架")
+	Check(bool(sim.Build("deck", "gantry", Vector2i(5, 4), 0, 1).get("ok", false)), "建 (5,4,L1) 机架")
+	Check(bool(sim.Build("mechanism", "pusher", Vector2i(4, 4), 0, 1).get("ok", false)), "L1 (4,4) 顶足机关朝东")
+	var hm_r := sim.Build("ghost", "hammer", Vector2i(5, 4), 0, 1)
+	var pd_r := sim.Build("ghost", "pendulum", Vector2i(6, 4), 0, 0)
+	Check(bool(hm_r.get("ok", false)) and bool(pd_r.get("ok", false)), "建 L1 锤鬼与 L0 摆锤鬼")
+	var hm: SimGhost = sim.ghosts[int(hm_r["id"])]
+	var pd: SimGhost = sim.ghosts[int(pd_r["id"])]
+	var struck_pairs: Array = []
+	sim.events.GhostStruck.connect(func(fid: int, tid: int, _p: Vector2, _h: bool): struck_pairs.append([fid, tid]))
+	var sc := sim.DebugSpawnChargedCrystal(Vector2i(3, 4), "crystal", 0)
+	sim.PickCrystal(sc["cell"], 0)
+	sim.InsertHeld(Vector2i(4, 4), 1)
+
+	var max_vel_drop := 0.0
+	for _i in 56:
+		sim.Step(sim.config.tick_step)
+		max_vel_drop = maxf(max_vel_drop, absf(pd.angular_velocity))
+	Check(int(sim.stats.get("strikes", 0)) >= 1, "L1 锤鬼成功触发高空俯砸")
+	Check(pd.pulse_total >= 1, "L0 摆锤鬼被 L1 高空俯砸荡起并触发脉冲")
+	Check(struck_pairs.has([hm.id, pd.id]), "GhostStruck 信号准确记录 L1 锤鬼砸中 L0 摆锤")
+
+	# 对照组：同层 L0 锤鬼砸 L0 摆锤，验证高空俯砸（1.45×）确实产生更高角速度峰值
+	var sim_flat := _new_sim_custom(_test_level(9, 9))
+	sim_flat.Build("mechanism", "pusher", Vector2i(4, 4), 0, 0)
+	sim_flat.Build("ghost", "hammer", Vector2i(5, 4), 0, 0)
+	var pd2_r := sim_flat.Build("ghost", "pendulum", Vector2i(6, 4), 0, 0)
+	var pd2: SimGhost = sim_flat.ghosts[int(pd2_r["id"])]
+	var sc2 := sim_flat.DebugSpawnChargedCrystal(Vector2i(3, 4), "crystal", 0)
+	sim_flat.PickCrystal(sc2["cell"], 0)
+	sim_flat.InsertHeld(Vector2i(4, 4), 0)
+	var max_vel_flat := 0.0
+	for _j in 56:
+		sim_flat.Step(sim_flat.config.tick_step)
+		max_vel_flat = maxf(max_vel_flat, absf(pd2.angular_velocity))
+	Check(max_vel_drop > max_vel_flat * 1.25, "L1→L0 高空俯砸冲量明显高于平层砸击（%.2f > %.2f）" % [max_vel_drop, max_vel_flat])
+
+
+func Test_VerticalLogistics() -> void:
+	var sim := _new_sim_custom(_test_level(9, 9))
+	# 1) 升降梯把 L0 鬼晶垂直送入 L1 传送带，再由 L1 传送带从悬空边缘按重力落回 L0 传送带！
+	Check(bool(sim.Build("deck", "gantry", Vector2i(3, 4), 0, 1).get("ok", false)), "建 (3,4,L1) 机架")
+	Check(bool(sim.Build("belt", "elevator", Vector2i(3, 4), 0, 0).get("ok", false)), "L0 (3,4) 建垂直升降梯")
+	Check(bool(sim.Build("belt", "belt", Vector2i(3, 4), 0, 1).get("ok", false)), "L1 (3,4) 建朝东悬边传送带")
+	Check(bool(sim.Build("belt", "belt", Vector2i(4, 4), 0, 0).get("ok", false)), "L0 (4,4) 建地面接料传送带")
+	var cr := sim.Build("crystal", "crystal", Vector2i(2, 4), 0, 0)
+	var c: SimCrystal = sim.crystals[int(cr["id"])]
+	c.charge = 5.0
+	Check(bool(sim.PickCrystal(Vector2i(2, 4), 0).get("ok", false)), "拿起满电鬼晶")
+	Check(bool(sim.DropHeld(Vector2i(3, 4), 0).get("ok", false)), "丢上 L0 升降梯")
+
+	var reached_l1 := false
+	var dropped_back_l0 := false
+	for i in 120:
+		sim.Step(sim.config.tick_step)
+		if c.layer == 1:
+			reached_l1 = true
+		if reached_l1 and c.layer == 0 and (c.cell == Vector2i(4, 4) or c.cell == Vector2i(5, 4) or c.ride_belt >= 0):
+			dropped_back_l0 = true
+			break
+	Check(reached_l1, "垂直升降梯成功将鬼晶从 L0 升送至 L1 传送带")
+	Check(dropped_back_l0, "L1 悬边传送带顺重力将鬼晶平稳落回 L0 接料线")
+
+	# 2) 搬运手跨层（±1 层）自动把 L0 满晶换进 L1 机关槽！
+	var sim2 := _new_sim_custom(_test_level(9, 9))
+	sim2.Build("deck", "gantry", Vector2i(4, 4), 0, 1)
+	sim2.Build("mechanism", "pusher", Vector2i(4, 4), 0, 1)
+	var mc_r := sim2.Build("crystal", "crystal", Vector2i(5, 4), 0, 0)
+	var mc: SimCrystal = sim2.crystals[int(mc_r["id"])]
+	mc.charge = 5.0
+	sim2.Build("swapper", "hand", Vector2i(4, 5), 0, 0)
+	_step_for(sim2, 3.2)
+	var m_l1: SimMechanism = sim2.mechanisms[int(sim2.CellEntity(Vector2i(4, 4), 1)["id"])]
+	CheckEq(m_l1.crystal_id, mc.id, "L0 搬运手成功跨层将满晶装入 L1 机关插槽")
+	CheckEq(mc.layer, 1, "入槽后鬼晶层高同步更新为 L1")
+
+
+func Test_VerticalWaveField() -> void:
+	var sim := _new_sim_custom(_test_level(9, 9))
+	# 1) 单只 L1 鬼享有 +12% 俯射射程加成
+	sim.Build("deck", "gantry", Vector2i(4, 4), 0, 1)
+	var g0 := _standing_ghost(sim, "waver", Vector2i(4, 4), 0)
+	var r1 := sim.Build("ghost", "waver", Vector2i(4, 4), 0, 1)
+	var g1: SimGhost = sim.ghosts[int(r1["id"])]
+	g1.angle = 0.0
+	g1.standing = true
+	g1.phase = 0.0
+	Check(g1.EffRange() > g0.EffRange() * 1.10, "L1 鬼获得高层俯射射程加成（%.2f > %.2f）" % [g1.EffRange(), g0.EffRange()])
+
+	# 2) 上下叠放在同一平面格 (4,4) 的两只同频鬼在地面自然相干越过清场线（1.45）
+	sim._rebuild_field()
+	var env_center := sim.field.EnvelopeAt(sim.grid.CellToWorld(Vector2i(4, 4)), 0.0)
+	Check(env_center >= sim.ClearLine(), "L0+L1 立体叠放双鬼在地面中心烧出清场线（%.2f >= %.2f）" % [env_center, sim.ClearLine()])
+
+	# 3) L0 增幅机关在 3D 球面半径内跨层增幅 L1 鬼
+	sim.Build("mechanism", "amp", Vector2i(5, 4), 0, 0)
+	_power_cell(sim, Vector2i(5, 4), Vector2i(6, 4), 5.0)
+	_step_for(sim, 0.25)
+	Check(g1.amp_mult > 1.05, "L0 增幅机关跨层放大了 L1 鬼的脉冲振幅（×%.2f）" % g1.amp_mult)
+
+
+func Test_VerticalSnapshot() -> void:
+	var sim := _new_sim_custom(_test_level(9, 9))
+	sim.Build("deck", "gantry", Vector2i(4, 4), 0, 1)
+	sim.Build("deck", "gantry", Vector2i(4, 4), 0, 2)
+	sim.Build("mechanism", "lifter", Vector2i(4, 4), 0, 0)
+	var g1_r := sim.Build("ghost", "waver", Vector2i(4, 4), 0, 1)
+	var g2_r := sim.Build("ghost", "lantern", Vector2i(4, 4), 0, 2)
+	var g1_id := int(g1_r["id"])
+	var g2_id := int(g2_r["id"])
+	sim._snapshot = sim.Snapshot()
+	CheckEq(int(sim._snapshot.get("version", 0)), 3, "立体快照版本升级为 v3")
+
+	# 破坏场面：拆掉 L2 鬼、L2 机架，再新建别的实体
+	sim.RemoveAt(Vector2i(4, 4), false, 2)
+	sim.RemoveDeckAt(Vector2i(4, 4), 2)
+	sim.Build("ghost", "swing", Vector2i(2, 2), 0, 0)
+	Check(sim.DeckAt(Vector2i(4, 4), 2) == null, "回溯前 L2 机架已被拆")
+
+	sim.RestoreSnapshot()
+	Check(sim.DeckAt(Vector2i(4, 4), 1) != null and sim.DeckAt(Vector2i(4, 4), 2) != null, "回溯完整还原 L1/L2 龙门机架")
+	Check(sim.ghosts.has(g1_id) and sim.ghosts[g1_id].layer == 1, "回溯保留 L1 鬼原始 ID 与楼层")
+	Check(sim.ghosts.has(g2_id) and sim.ghosts[g2_id].layer == 2, "回溯保留 L2 鬼原始 ID 与楼层")
+	CheckEq(String(sim.CellEntity(Vector2i(4, 4), 0).get("kind", "")), Sim.KIND_MECH, "回溯还原 L0 顶升机占用")
+	Check(not sim.HasEntityAt(Vector2i(2, 2), 0), "回溯清掉了快照后新建的实体")
+
+
+func Test_Level05Run() -> void:
+	# 第五夜（叠构高塔）：验证开局双立体示范机关，以及参考玩家五波零漏通关！
+	var sim := _new_sim("05")
+	CheckEq(String(sim.level.get("id", "")), "05", "第五夜可加载")
+	Check(sim.decks.size() >= 4, "第五夜开局预置 4 处龙门机架")
+	# 给 (6,6,0) 顶升机插晶 → 顶起 (6,6,1) 翘脚鬼；给 (5,8,1) 顶足插晶 → 推倒 (5,9,1) 锤鬼高空砸 (6,9,0) 摆锤
+	Check(bool(sim.PickCrystal(Vector2i(6, 5), 0).get("ok", false)), "拿起西北充能晶")
+	Check(bool(sim.InsertHeld(Vector2i(6, 6), 0).get("ok", false)), "插进 L0 顶升机关")
+	Check(bool(sim.PickCrystal(Vector2i(5, 6), 0).get("ok", false)), "拿起西侧充能晶")
+	Check(bool(sim.InsertHeld(Vector2i(5, 8), 1).get("ok", false)), "插进 L1 顶足机关")
+	_step_for(sim, 3.0)
+	var l1_waver: SimGhost = null
+	var l0_pend: SimGhost = null
+	for gid in sim.ghosts:
+		var g: SimGhost = sim.ghosts[gid]
+		if g.type_id == "waver" and g.layer == 1:
+			l1_waver = g
+		elif g.type_id == "pendulum" and g.layer == 0:
+			l0_pend = g
+	Check(l1_waver != null and l1_waver.standing and l1_waver.pulse_total >= 1, "第五夜开局 L0 顶升机成功驱动 L1 翘脚鬼发波")
+	Check(l0_pend != null and l0_pend.pulse_total >= 1, "第五夜开局 L1 锤鬼高空俯砸成功驱动 L0 摆锤发波")
+
+	var run := BalanceModel.RunLevel("05", 5, 600.0)
+	CheckEq(String(run.get("state", "")), "cleared", "参考玩家打通第五夜五波")
+	CheckEq(int(run.get("breaches", -1)), 0, "第五夜参考玩家零漏")
+	CheckEq(run.get("waves", []).size(), 5, "第五夜共 5 波")
+
+
+func Test_ArtRegistryAndHudLayers() -> void:
+	# 1) ArtRegistry 零代码接入管线与自检报告
+	ArtRegistry.ClearCache()
+	var m := ArtRegistry.Manifest()
+	Check(not m.is_empty() and m.has("categories"), "Data/art.json 清单加载成功")
+	var spec := ArtRegistry.ResolveVisual("ghost", "waver")
+	CheckEq(String(spec.get("mode", "")), "procedural", "未放置美术文件时平滑降级为 procedural 占位")
+	Check(ArtRegistry.LoadIcon("deck", "gantry") == null, "未放置图标时 LoadIcon 安全返回 null")
+	Check(ArtRegistry.LoadAudio("pulse") == null, "未放置外部音频时 LoadAudio 安全返回 null")
+	Check(ArtRegistry.LoadBackdrop("title_bg") == null, "未放置标题背景图时 LoadBackdrop 安全返回 null")
+	var audit := ArtRegistry.AuditReport()
+	var counts: Dictionary = audit.get("counts", {})
+	var audit_items: Array = audit.get("items", [])
+	Check(audit_items.size() >= 30, "自检报告覆盖全蓝图+魅+环境+角色（%d 项）" % audit_items.size())
+	CheckEq(int(counts.get("ui_icons_total", 0)), GameData.Catalog().size(), "UI 图标自检覆盖全部目录项")
+	Check(ArtRegistry.FormatAuditReport().find("ArtRegistry") >= 0, "可读自检报告可格式化打印")
+
+	# 2) WorldView 龙门机架节点与层切透视
+	var sim := _new_sim("05")
+	var cam := Camera3D.new()
+	var wv := WorldView.new()
+	add_child(cam)
+	add_child(wv)
+	wv.Bind(sim, cam)
+	Check(wv._deck_nodes.size() >= 4, "WorldView 为第五夜初始机架生成了全部 DeckView 节点")
+	wv.SetActiveLayer(1, false)
+	Check(wv._layer_grid != null and wv._layer_grid.visible, "切换至 L1 施工层时浮空蓝图平面可见")
+	CheckNear(wv._layer_grid.position.y, sim.grid.LayerY(1) + 0.025, "浮空蓝图平面准确对齐 L1 高度", 0.02)
+	wv.SetActiveLayer(0, true)
+	var hidden_upper := 0
+	for gid in wv._ghost_nodes:
+		var g: SimGhost = sim.ghosts.get(gid)
+		if g != null and g.layer > 0 and not (wv._ghost_nodes[gid] as Node3D).visible:
+			hidden_upper += 1
+	Check(hidden_upper >= 2, "开启 L0 层切透视后上层鬼节点立即隐藏（%d 个）" % hidden_upper)
+	wv.SetActiveLayer(0, false)
+	var restored_upper := 0
+	for gid in wv._ghost_nodes:
+		var g2: SimGhost = sim.ghosts.get(gid)
+		if g2 != null and g2.layer > 0 and (wv._ghost_nodes[gid] as Node3D).visible:
+			restored_upper += 1
+	CheckEq(restored_upper, hidden_upper, "关闭层切透视后全部上层鬼节点恢复可见")
+	wv.free()
+	cam.free()
+
+	# 3) HUD 楼层切换条、机架详情面板、新增立体蓝图卡
+	var hud := Hud.new()
+	add_child(hud)
+	hud.Bind(sim)
+	hud.HideIntro()
+	hud.SetLayerState(1, 3, true)
+	Check(hud._layer_bar != null and hud._layer_bar.visible, "多层关卡下 HUD 楼层切换条可见")
+	Check(hud._buttons.has("gantry") and hud._buttons.has("lifter") and hud._buttons.has("elevator"), "底部图纸栏已注册龙门机架 / 顶升机关 / 升降梯卡片")
+	# 拆空 (8,6,1) 鬼晶后选中该空机架，验证详情面板展示龙门机架信息
+	sim.RemoveAt(Vector2i(8, 6), true, 1)
+	hud.ShowInspector(Vector2i(8, 6), 1)
+	Check(hud._inspector.visible and hud._ins_name.text.find("龙门机架") >= 0, "选中高层空机架时详情面板正确展示龙门机架属性")
+	hud.free()
+	ArtRegistry.ClearCache()
+	ThemeFactory.ClearCache()
+
+
 # ---------------------------------------------------------------------------
 
 func _test_level(w: int, h: int, extra: Dictionary = {}) -> Dictionary:
@@ -2643,8 +2984,9 @@ func _test_level(w: int, h: int, extra: Dictionary = {}) -> Dictionary:
 		"unlocks": [
 			"waver", "swing", "lantern", "hum", "toll", "relay", "anchor",
 			"hammer", "prop", "pendulum",
-			"pusher", "crank", "tuner", "amp", "reach",
-			"belt", "express", "arm", "hand", "crystal", "cell",
+			"pusher", "crank", "lifter", "tuner", "amp", "reach",
+			"gantry",
+			"belt", "express", "elevator", "arm", "hand", "crystal", "cell",
 		],
 		"initial": [],
 		"initial_crystals": [],

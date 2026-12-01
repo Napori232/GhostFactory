@@ -73,6 +73,11 @@ static func Belt(id: String) -> Dictionary:
 	return LoadJson(ROOT + "belts/" + id + ".json")
 
 
+## 龙门机架 / 承重台的定义。
+static func Deck(id: String) -> Dictionary:
+	return LoadJson(ROOT + "decks/" + id + ".json")
+
+
 ## 全部夜规（modifier）定义。
 static func Modifiers() -> Array:
 	var d := LoadJson(ROOT + "modifiers.json")
@@ -92,7 +97,7 @@ static func Level(id: String) -> Dictionary:
 	return LoadJson(ROOT + "levels/" + id + ".json")
 
 
-## 按「建造类别」取定义字典。kind: ghost / mechanism / crystal / swapper / belt。
+## 按「建造类别」取定义字典。kind: ghost / mechanism / crystal / swapper / belt / deck。
 static func DefinitionFor(kind: String, id: String) -> Dictionary:
 	match kind:
 		"ghost":
@@ -105,6 +110,8 @@ static func DefinitionFor(kind: String, id: String) -> Dictionary:
 			return Swapper(id)
 		"belt":
 			return Belt(id)
+		"deck":
+			return Deck(id)
 	return {}
 
 
@@ -122,6 +129,8 @@ static func HasDefinition(kind: String, id: String) -> bool:
 			sub = "swappers/"
 		"belt":
 			sub = "belts/"
+		"deck":
+			sub = "decks/"
 		_:
 			return false
 	return FileAccess.file_exists(ROOT + sub + id + ".json")
@@ -129,15 +138,15 @@ static func HasDefinition(kind: String, id: String) -> bool:
 
 ## 判断某个 id 是否存在于任意一类内容里。
 static func Exists(id: String) -> bool:
-	for sub in ["ghosts/", "mechanisms/", "crystals/", "swappers/", "belts/"]:
+	for sub in ["ghosts/", "mechanisms/", "crystals/", "swappers/", "belts/", "decks/"]:
 		if FileAccess.file_exists(ROOT + sub + id + ".json"):
 			return true
 	return false
 
 
-## 取任意内容的显示名（鬼 / 机关 / 鬼晶 / 搬运手 / 传送带）。找不到时返回 id 本身。
+## 取任意内容的显示名（鬼 / 机关 / 鬼晶 / 搬运手 / 传送带 / 机架）。找不到时返回 id 本身。
 static func DisplayName(id: String) -> String:
-	for sub in ["ghosts/", "mechanisms/", "crystals/", "swappers/", "belts/"]:
+	for sub in ["ghosts/", "mechanisms/", "crystals/", "swappers/", "belts/", "decks/"]:
 		var path: String = ROOT + String(sub) + id + ".json"
 		if not FileAccess.file_exists(path):
 			continue
@@ -159,6 +168,8 @@ static func KindOf(id: String) -> String:
 		return "swapper"
 	if FileAccess.file_exists(ROOT + "belts/" + id + ".json"):
 		return "belt"
+	if FileAccess.file_exists(ROOT + "decks/" + id + ".json"):
+		return "deck"
 	return ""
 
 
@@ -201,7 +212,7 @@ static func Validate() -> Dictionary:
 	for entry in catalog:
 		if entry is Dictionary:
 			registered[String(entry.get("kind", "")) + "/" + String(entry.get("id", ""))] = true
-	for folder in ["ghosts", "mechanisms", "belts", "swappers", "crystals"]:
+	for folder in ["ghosts", "mechanisms", "belts", "swappers", "crystals", "decks"]:
 		var dir := DirAccess.open(ROOT + folder)
 		if dir == null:
 			continue
@@ -276,6 +287,15 @@ static func _validate_level(level_id: String, errors: Array) -> void:
 					errors.append(path + " 波次 %d 组 %d 缺少 %s" % [i, j, key])
 
 	var def_cache: Dictionary = {}
+	for entry in level.get("initial_decks", []):
+		if not (entry is Dictionary):
+			errors.append(path + " 的 initial_decks 存在非对象条目")
+			continue
+		var dtype := String(entry.get("type", "gantry"))
+		if not HasDefinition("deck", dtype):
+			errors.append(path + " 初始机架引用了不存在的定义: deck:" + dtype)
+		if int(entry.get("layer", 1)) < 1:
+			errors.append(path + " 初始机架 layer 必须 >= 1")
 	for entry in level.get("initial", []):
 		var kind := String(entry.get("kind", ""))
 		var type_id := String(entry.get("type", ""))

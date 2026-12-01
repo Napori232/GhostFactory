@@ -18,5 +18,10 @@
   "effect_amp_cap": 2.2,
   "effect_range_cap": 2.4,
   "salvage_ratio": 0.7,
+  "max_layers": 3,
+  "layer_height": 1.65,
+  "elevation_range_bonus": 0.12,
+  "vertical_strike_bonus": 1.45,
+  "vertical_dist_weight": 0.55,
   "save_version": 1
 }

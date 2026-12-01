@@ -22,6 +22,7 @@ var _mono: Font
 var _key_pill: Label
 var _glyph_frame: PanelContainer
 var _glyph: _CardGlyph
+var _icon_rect: TextureRect
 var _name_label: Label
 var _cost_pill: PanelContainer
 var _cost_label: Label
@@ -77,9 +78,19 @@ func Setup(k: String, tid: String, hk: String, bold_font: Font) -> void:
 	_glyph_frame.custom_minimum_size = Vector2(22, 22)
 	_glyph_frame.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head.add_child(_glyph_frame)
-	_glyph = _CardGlyph.new()
-	_glyph.Configure(k, tid, _accent)
-	_glyph_frame.add_child(_glyph)
+	var custom_icon := ArtRegistry.LoadIcon(k, tid)
+	if custom_icon != null:
+		_icon_rect = TextureRect.new()
+		_icon_rect.texture = custom_icon
+		_icon_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_icon_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		_icon_rect.custom_minimum_size = Vector2(18, 18)
+		_icon_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_glyph_frame.add_child(_icon_rect)
+	else:
+		_glyph = _CardGlyph.new()
+		_glyph.Configure(k, tid, _accent)
+		_glyph_frame.add_child(_glyph)
 
 	_name_label = Label.new()
 	_name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -269,6 +280,8 @@ func SyncState(def: Dictionary, cost: int, unlocked: bool, can_afford: bool, loc
 
 	if _glyph != null:
 		_glyph.SetColor(_accent if not _disabled else _accent.darkened(0.55))
+	if _icon_rect != null:
+		_icon_rect.modulate = Color.WHITE if not _disabled else Color(0.55, 0.58, 0.62, 0.72)
 	_refresh_style()
 
 
@@ -323,6 +336,8 @@ static func _category_color(k: String) -> Color:
 			return Palette.GHOST
 		"mechanism":
 			return Palette.MECH
+		"deck":
+			return Color(0.40, 0.72, 0.86)
 		"belt", "swapper":
 			return Color(0.42, 0.78, 0.88)
 		"crystal":
@@ -334,6 +349,8 @@ static func _category_tag(k: String) -> String:
 	match k:
 		"mechanism":
 			return "动力机关"
+		"deck":
+			return "立体机架"
 		"belt":
 			return "传送轨道"
 		"swapper":
@@ -352,6 +369,8 @@ static func _tool_lines(k: String, def: Dictionary) -> Array:
 					return ["顶推 %.1f 格 · 耗 %.0f/次" % [float(def.get("reach", 1.2)), float(def.get("energy_per_push", 1.0))], "对准鬼脚扶正 / 推背击倒"]
 				"crank":
 					return ["长臂 %.1f 格 · 一杆双顶" % float(def.get("reach", 2.2)), "同时撑起相邻两只鬼"]
+				"lift":
+					return ["垂直顶升 · 耗 %.0f/次" % float(def.get("energy_per_push", 1.0)), "穿过上方机架直顶上层鬼"]
 				"tune":
 					return ["半径 %.1f · 改频 %.1fs" % [float(def.get("effect_radius", 2.5)), float(def.get("target_period", 2.0))], "统一异频鬼节拍以叠波"]
 				"amp":
@@ -359,8 +378,12 @@ static func _tool_lines(k: String, def: Dictionary) -> Array:
 				"reach":
 					return ["半径 %.1f · 射程 +%.1f" % [float(def.get("effect_radius", 2.5)), float(def.get("range_bonus", 2.5))], "延伸周围鬼的覆盖范围"]
 			return [String(def.get("role", "")), "插鬼晶后运转"]
+		"deck":
+			return ["承重钢架 · 叠建二/三层", "不占底层 · 可下藏顶升机/带子"]
 		"belt":
-			return ["速度 %.1f 格/秒 · 容 %d" % [float(def.get("speed", 1.2)), int(def.get("capacity", 2))], "俯视按住左键自动拐弯连铺"]
+			if int(def.get("vertical", 0)) > 0:
+				return ["垂直升降 · %.1f 格/秒" % float(def.get("speed", 1.2)), "把鬼晶从本层直接送上高一层"]
+			return ["速度 %.1f 格/秒 · 容 %d" % [float(def.get("speed", 1.2)), int(def.get("capacity", 2))], "俯视按住连铺 · 高空悬边下落"]
 		"swapper":
 			var src := String(def.get("source", "ground"))
 			if src == "belt":
@@ -437,6 +460,12 @@ class _CardGlyph:
 				if _tid == "crank":
 					draw_rect(Rect2(2, 11, 6, 5), _col, true)
 					draw_line(Vector2(6, 12), Vector2(16, 5), _col.lightened(0.25), 2.4, true)
+				elif _tid == "lifter":
+					draw_rect(Rect2(4, 12, 10, 4), _col, true)
+					draw_line(Vector2(9, 12), Vector2(9, 4), _col.lightened(0.3), 2.4, true)
+					draw_line(Vector2(5, 4), Vector2(13, 4), Palette.ACCENT, 2.2, true)
+					draw_line(Vector2(6, 7), Vector2(9, 3.5), Palette.ACCENT, 1.5, true)
+					draw_line(Vector2(12, 7), Vector2(9, 3.5), Palette.ACCENT, 1.5, true)
 				elif _tid in ["tuner", "amp", "reach"]:
 					draw_rect(Rect2(5, 10, 8, 6), _col, true)
 					draw_arc(Vector2(9, 7), 5.5, PI * 1.1, PI * 1.9, 10, Palette.ACCENT, 1.6, true)
@@ -444,12 +473,26 @@ class _CardGlyph:
 					draw_rect(Rect2(2, 9, 8, 7), _col, true)
 					draw_line(Vector2(10, 12.5), Vector2(16, 12.5), _col.lightened(0.3), 2.4, true)
 					draw_line(Vector2(16, 9.5), Vector2(16, 15.5), Palette.ACCENT, 2.2, true)
+			"deck":
+				draw_rect(Rect2(2, 3, 14, 3.2), _col.lightened(0.25), true)
+				draw_line(Vector2(3.5, 6), Vector2(3.5, 16), _col, 2.2, true)
+				draw_line(Vector2(14.5, 6), Vector2(14.5, 16), _col, 2.2, true)
+				draw_line(Vector2(4, 7), Vector2(14, 14.5), Color(_col.r, _col.g, _col.b, 0.55), 1.2, true)
+				draw_line(Vector2(14, 7), Vector2(4, 14.5), Color(_col.r, _col.g, _col.b, 0.55), 1.2, true)
 			"belt":
-				draw_line(Vector2(2, 9), Vector2(15, 9), _col, 2.0, true)
-				draw_line(Vector2(7, 5), Vector2(11, 9), _col.lightened(0.25), 1.8, true)
-				draw_line(Vector2(7, 13), Vector2(11, 9), _col.lightened(0.25), 1.8, true)
-				draw_line(Vector2(12, 5), Vector2(16, 9), _col.lightened(0.25), 1.8, true)
-				draw_line(Vector2(12, 13), Vector2(16, 9), _col.lightened(0.25), 1.8, true)
+				if _tid == "elevator":
+					draw_line(Vector2(4, 2), Vector2(4, 16), _col, 1.8, true)
+					draw_line(Vector2(14, 2), Vector2(14, 16), _col, 1.8, true)
+					draw_line(Vector2(6, 12.5), Vector2(9, 9.5), Palette.ACCENT, 1.8, true)
+					draw_line(Vector2(12, 12.5), Vector2(9, 9.5), Palette.ACCENT, 1.8, true)
+					draw_line(Vector2(6, 7.5), Vector2(9, 4.5), Palette.ACCENT, 1.8, true)
+					draw_line(Vector2(12, 7.5), Vector2(9, 4.5), Palette.ACCENT, 1.8, true)
+				else:
+					draw_line(Vector2(2, 9), Vector2(15, 9), _col, 2.0, true)
+					draw_line(Vector2(7, 5), Vector2(11, 9), _col.lightened(0.25), 1.8, true)
+					draw_line(Vector2(7, 13), Vector2(11, 9), _col.lightened(0.25), 1.8, true)
+					draw_line(Vector2(12, 5), Vector2(16, 9), _col.lightened(0.25), 1.8, true)
+					draw_line(Vector2(12, 13), Vector2(16, 9), _col.lightened(0.25), 1.8, true)
 			"swapper":
 				draw_circle(Vector2(9, 13), 3.0, _col)
 				draw_line(Vector2(9, 10), Vector2(14, 4), _col.lightened(0.25), 2.0, true)

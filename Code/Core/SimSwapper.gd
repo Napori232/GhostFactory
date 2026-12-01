@@ -22,6 +22,7 @@ var id: int = -1
 var type_id: String = ""
 var def: Dictionary = {}
 var cell: Vector2i = Vector2i.ZERO
+var layer: int = 0
 var facing: int = 0
 var base: Vector2 = Vector2.ZERO
 
@@ -36,11 +37,12 @@ var work_pulse: float = 0.0
 var cost: int = 0
 
 
-func Configure(id_: int, type_id_: String, d: Dictionary, cell_: Vector2i, facing_: int, base_: Vector2) -> SimSwapper:
+func Configure(id_: int, type_id_: String, d: Dictionary, cell_: Vector2i, facing_: int, base_: Vector2, layer_: int = 0) -> SimSwapper:
 	id = id_
 	type_id = type_id_
 	def = d
 	cell = cell_
+	layer = maxi(0, layer_)
 	facing = posmod(facing_, 4)
 	base = base_
 	cost = int(d.get("cost", 0))
@@ -80,6 +82,7 @@ func Export() -> Dictionary:
 		"id": id,
 		"type": type_id,
 		"cell": [cell.x, cell.y],
+		"layer": layer,
 		"facing": facing,
 		"timer": timer,
 	}
@@ -90,5 +93,6 @@ func Import(data: Dictionary) -> void:
 	type_id = String(data.get("type", type_id))
 	var c: Array = data.get("cell", [cell.x, cell.y])
 	cell = Vector2i(int(c[0]), int(c[1]))
+	layer = maxi(0, int(data.get("layer", 0)))
 	facing = int(data.get("facing", facing))
 	timer = float(data.get("timer", 0.0))

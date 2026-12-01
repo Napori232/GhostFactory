@@ -49,6 +49,10 @@ Godot --path . -- --dev-help
 # 机器共振截图
 Godot --path . -- --dev-resonance
 
+# 第五夜（立体机关）与美术陈列/自检
+Godot --path . -- --dev-vertical
+Godot --path . -- --dev-art
+
 # 第二夜（走廊）截图
 Godot --path . -- --level=02 --dev-shot2
 ```
@@ -75,8 +79,8 @@ Godot --path . -- --level=02 --dev-shot2
 
 ## 4. 不变量（违反会静默坏档 / 坏状态）
 
-1. `Sim.cells` 是格子占用的唯一真相；建 / 拆 / 拿 / 放 / 插 / 取都要同步它。
-   **例外**：骑在传送带上的鬼晶不写 `cells`（带子占着那一格），它由 `SimCrystal.ride_belt` 表达。
+1. `Sim.cells_3d`（全楼层 `Vector3i`）与 `Sim.cells`（`L0` 镜像）是实体占用的唯一真相，`Sim.deck_cells` 是高架机架占用的唯一真相；建 / 拆 / 拿 / 放 / 插 / 取都要经由 `_set_cell` / `_erase_cell` 同步。
+   **例外**：骑在传送带上的鬼晶不写 `cells_3d` / `cells`（带子占着那一格），由 `SimCrystal.ride_belt` 表达；高架机架 `SimDeck` 只写 `deck_cells`，绝不阻塞其正下方楼层。
 2. `SimCrystal.slotted_in` 与 `SimMechanism.crystal_id` 必须成对更新；
    删除机关时要把槽里的晶落到地上，否则会丢晶。
 3. 鬼晶的位置三态互斥：地上（`cell`）/ 槽里（`slotted_in`）/ 带面（`ride_belt`）。
@@ -104,7 +108,9 @@ Godot --path . -- --level=02 --dev-shot2
 | 新鬼（同类型阈值） | 只加 `Data/ghosts/*.json` + `Data/content.json` 一行 |
 | 新鬼（双支撑 / 脉冲触发） | 直接改 `kind` 字段（`multi` / `relay`），不用写代码 |
 | 新机关（已有 effect） | 只加 `Data/mechanisms/*.json`（push / crank / tune / amp / reach） |
-| 新传送带 / 搬运装置 | 只加 `Data/belts/*.json`、`Data/swappers/*.json` |
+| 新传送带 / 搬运装置 | 只加 `Data/belts/*.json`（加 `"vertical": 1` 即为升降梯）、`Data/swappers/*.json` |
+| 新高架承重机架 | 只加 `Data/decks/*.json` + `Data/content.json` 一行 |
+| 美术资产替换（3D/2.5D/UI/音频） | 按 `Assets/Art/ART_GUIDE.md` 放到 `Assets/Art/` 对应目录（零代码热替换），跑 `--dev-art` 自检 |
 | 新关卡 / 波次 | 只加 `Data/levels/*.json`，`next_level` 指过来，再把 id 加进 `content.json` 的 `levels` |
 | 新夜规 | 只加 `Data/modifiers.json` 条目 |
 | 新阈值类型 | 改 `SimGhost`（加 kind）+ `Sim._tick_ghosts`，补测试 |

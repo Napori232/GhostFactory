@@ -13,11 +13,13 @@ const VIGNETTE_DEPTH := 0.22
 
 var _phase: float = 0.0
 var _spots: Array = []
+var _custom_tex: Texture2D = null
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	z_index = -10
+	_custom_tex = ArtRegistry.LoadBackdrop("title_bg")
 	_build_spots()
 	resized.connect(queue_redraw)
 	set_process(true)
@@ -45,6 +47,16 @@ func _build_spots() -> void:
 func _draw() -> void:
 	if size.x < 4.0 or size.y < 4.0:
 		return
+	if _custom_tex != null:
+		var tsz := _custom_tex.get_size()
+		if tsz.x > 1.0 and tsz.y > 1.0:
+			var sc := maxf(size.x / tsz.x, size.y / tsz.y)
+			var dst_sz := tsz * sc
+			var dst_pos := (size - dst_sz) * 0.5
+			draw_texture_rect(_custom_tex, Rect2(dst_pos, dst_sz), false, Color(0.82, 0.88, 0.92, 1.0))
+			_draw_glows()
+			_draw_vignette()
+			return
 	_draw_gradient()
 	_draw_grid()
 	_draw_glows()

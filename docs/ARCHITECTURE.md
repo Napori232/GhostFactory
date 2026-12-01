@@ -312,6 +312,27 @@ env ≥ damage_line → 每秒伤害 = (env − damage_line) · dps_scale · arm
 - `topple.topple_angle` / `topple.rearm_angle`（锤鬼）；
 - `oscillate.trigger_speed` / `oscillate.cooldown`（摆锤鬼）。
 
+### 3.16 Z 轴立体机关堆叠（多层机架 / 顶升 / 俯砸 / 立体物流）
+
+立体感来自**同一平面格多层机关叠构**（`layer ∈ 0 .. max_layers - 1`，默认 3 层 `L0 / L1 / L2`，层高 `layer_height = 1.65`），而非地形起伏：
+
+- **承重机架（`SimDeck`，`Data/decks/gantry.json`）**：登记在独立的 `Sim.decks` 与 `Sim.deck_cells`（键为 `SimGrid.CellKey(cell, layer) -> Vector3i`），**绝不写入 `cells_3d` / `cells`**，因此机架正下方仍然可以自由布置顶升机、传送带或搬运装置；叠建 `L2` 机架需下方已有 `L1` 机架，拆除机架必须自顶向下（台面无实体且上方无更高层机架）。
+- **多层占用不变量**：`Sim.cells_3d`（`Vector3i -> entry`）是全楼层的实体占用真相，`Sim.cells`（`Vector2i -> entry`）作为 `L0` 镜像由 `_set_cell` / `_erase_cell` 严格同步，保持旧 API 与全套既有测试零破坏兼容。
+- **垂直顶升（`lifter`，`effect = "lift"`）**：位于 `(cell, layer)`，通电后穿过正上方机架直接顶起 `(cell, layer + 1)` 的鬼，同时计入该鬼的 `supports`（可与同层机关组成立体双支撑唤醒 L1 锚鬼）。
+- **高空俯砸**：高层鬼（`layer > 0`）倾倒砸向 `target_cell` 时，若同层邻格无鬼而 `layer - 1` 有鬼，则顺势向下重击低一层邻鬼，冲量乘以 `config.vertical_strike_bonus`（默认 `1.45×`）。
+- **垂直物流**：`elevator`（`vertical = 1`）把鬼晶直送上 `(cell, layer + 1)` 的带子 / 空槽机关 / 机架台面；高层水平传送带若前方无承重台面（悬空边缘），鬼晶按重力自动直落到该格正下方最高有支撑层的带子 / 空槽机关 / 台面；搬运手与装卸臂支持 ±1 层 3D 球面服务。
+- **3D 脉冲场**：`SimField` 记录每个波源的层高 `height`，3D 有效距离 `d = sqrt(dx² + dz² + (dh · vertical_dist_weight)²)`（`height = 0` 时与 2D 场逐比特一致）；高层鬼享有 `EffRange() × (1 + layer × elevation_range_bonus)` 俯射加成，同一平面格上下叠放两只同频鬼即可在地面相干越过清场线。
+- **快照 v3**：`Sim.Snapshot()` 升级为 `version = 3`，完整持久化 `decks` 与所有实体的 `layer`。
+
+### 3.17 美术零代码接入管线（`ArtRegistry`）
+
+`Code/Game/Art/ArtRegistry.gd` 位于表现层（遵守 `Code/Core` 零节点纪律），由 `Data/art.json` 驱动，允许美术在**不修改任何一行 GDScript 代码**的前提下渐进替换任意视觉与音频槽位：
+
+- **查找优先级**：`Data/art.json` 显式覆盖 → `Assets/Art/<category>/<id>.tscn/.scn/.glb/.gltf`（3D 场景）→ `Assets/Art/<category>/<id>.png/.webp/.svg`（自动组装为 2.5D `Sprite3D` 公告板）→ 程序化占位几何体兜底。
+- **自动挂点与动画契约**：`ArtRegistry.InstantiateVisual()` 自动识别模型内部的 `Pivot` / `FootSocket` / `CrystalSocket` / `HpAnchor` 挂点、`AnimationPlayer` 动画以及自发光材质。
+- **UI 与音频覆盖**：`LoadIcon` 自动替换 `BlueprintCard` 图标；`LoadBackdrop("title_bg")` 自动替换 `IntroBackdrop` 标题背景；`LoadAudio` 自动覆盖 `Sfx` 合成音效。
+- **验收工具**：游戏内 Debug 面板「美术资产接入自检」按钮，或命令行 `Godot --path . -- --dev-art` 打印全部 32 视觉槽位 / 24 UI 图标 / 17 音效的接入清单并导出全陈列截图。详见 `Assets/Art/ART_GUIDE.md`。
+
 ---
 
 ## 4. 事件与视图
@@ -363,8 +384,8 @@ env ≥ damage_line → 每秒伤害 = (env − damage_line) · dps_scale · arm
 
 ## 6. 不变量（改代码时请守住）
 
-1. **`Sim.cells` 是占用的唯一真相**；任何实体创建 / 移动 / 删除都必须同步它。
-   **例外**：骑在传送带上的鬼晶不写 `cells`——带子本身占着那一格。
+1. **`Sim.cells_3d`（全楼层）与 `Sim.cells`（L0 镜像）是实体占用的唯一真相**，`Sim.deck_cells` 是高架机架占用的唯一真相；任何实体创建 / 移动 / 删除都必须经由 `_set_cell` / `_erase_cell` 同步它们。
+   **例外**：骑在传送带上的鬼晶不写 `cells_3d` / `cells`——带子本身占着那一格；高架机架 `SimDeck` 只写 `deck_cells`，绝不占用其正下方楼层的实体格。
 2. **`SimCrystal` 的位置三态互斥**：地上（`cell` 有效）/ 槽里（`slotted_in >= 0`）/ 带面（`ride_belt >= 0`）。
    任何搬运都要同时维护 `cell`、`slotted_in`、`ride_belt`，否则会出现「一颗晶在两个地方」。
 3. **Core 不引用节点**。需要表现时发事件，不要 `get_node`。
@@ -451,6 +472,8 @@ env ≥ damage_line → 每秒伤害 = (env − damage_line) · dps_scale · arm
 | `-- --dev-click-card` | 点「第二夜」卡片 → 重载 → `current_level=02`、`autostart=false`、开始界面关闭 |
 | `-- --dev-link` | 锤鬼→摆锤、长撬+撑鬼→锚鬼；打印 `strikes / pend_pulses / brace_load / anchor_standing / links` |
 | `-- --dev-crystal` | 按住晶拖到机关松手 → 插入；右键机关 → 取出到手上 |
+| `-- --dev-vertical` | 第五夜立体机关全景 / L1 浮空施工网 / L0 层切透视 / 第一人称立体仰望 / 5 夜选关界面 |
+| `-- --dev-art` | 打印 `ArtRegistry` 全量美术资产接入自检表，并生成 24 蓝图 + 3 层叠构塔 + 4 种魅陈列截图 |
 
 ---
 

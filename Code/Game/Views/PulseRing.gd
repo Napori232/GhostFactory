@@ -22,6 +22,8 @@ void fragment() {
 }
 """
 
+static var _shared_shader: Shader = null
+
 var _mesh: MeshInstance3D
 var _mat: ShaderMaterial
 var _dur: float = 0.75
@@ -36,19 +38,20 @@ func _ready() -> void:
 	plane.size = Vector2(2.0, 2.0)  # 半径 1，靠节点 scale 放大到目标射程
 	_mesh.mesh = plane
 	_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var shader := Shader.new()
-	shader.code = SHADER
+	if _shared_shader == null:
+		_shared_shader = Shader.new()
+		_shared_shader.code = SHADER
 	_mat = ShaderMaterial.new()
-	_mat.shader = shader
+	_mat.shader = _shared_shader
 	_mesh.material_override = _mat
 	add_child(_mesh)
 	visible = false
 	set_process(false)
 
 
-## 播放一次脉冲环。range_units 决定扩散半径。
-func Play(pos: Vector2, range_units: float, color: Color, duration: float = 0.75) -> void:
-	position = Vector3(pos.x, 0.055, pos.y)
+## 播放一次脉冲环。range_units 决定扩散半径，height_y 指定所在层高。
+func Play(pos: Vector2, range_units: float, color: Color, duration: float = 0.75, height_y: float = 0.055) -> void:
+	position = Vector3(pos.x, height_y, pos.y)
 	scale = Vector3.ONE * maxf(0.5, range_units)
 	_dur = maxf(0.05, duration)
 	_life = 0.0

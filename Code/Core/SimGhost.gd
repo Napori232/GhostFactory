@@ -29,8 +29,10 @@ var id: int = -1
 var type_id: String = ""
 var def: Dictionary = {}
 var cell: Vector2i = Vector2i.ZERO
+var layer: int = 0
 var facing: int = 0  # 0=+x, 1=+z, 2=-x, 3=-z，即「向哪边翘」
 var base: Vector2 = Vector2.ZERO
+var elevation_range_bonus: float = 0.0
 
 var kind: String = KIND_TILT
 var contacts_required: int = 1
@@ -107,11 +109,12 @@ var burst_phase: float = 0.0
 
 
 ## 从定义字典初始化。返回 self 便于链式调用。
-func Configure(id_: int, type_id_: String, d: Dictionary, cell_: Vector2i, facing_: int, base_: Vector2) -> SimGhost:
+func Configure(id_: int, type_id_: String, d: Dictionary, cell_: Vector2i, facing_: int, base_: Vector2, layer_: int = 0) -> SimGhost:
 	id = id_
 	type_id = type_id_
 	def = d
 	cell = cell_
+	layer = maxi(0, layer_)
 	facing = facing_
 	base = base_
 	cost = int(d.get("cost", 0))
@@ -236,9 +239,9 @@ func EffAmplitude() -> float:
 	return pulse_amplitude * amp_mult
 
 
-## 当前生效的射程（机关延长后）。
+## 当前生效的射程（机关延长 + 高层俯射加成）。
 func EffRange() -> float:
-	return pulse_range * range_mult
+	return pulse_range * range_mult * (1.0 + float(layer) * elevation_range_bonus)
 
 
 ## 推进一个物理步长。push_torque 为外部机关施加的力矩（负=往下压脚，正=推身体）。
@@ -435,6 +438,7 @@ func Export() -> Dictionary:
 		"id": id,
 		"type": type_id,
 		"cell": [cell.x, cell.y],
+		"layer": layer,
 		"facing": facing,
 		"angle": angle,
 		"angular_velocity": angular_velocity,
@@ -464,6 +468,7 @@ func Import(data: Dictionary) -> void:
 	type_id = String(data.get("type", type_id))
 	var c: Array = data.get("cell", [cell.x, cell.y])
 	cell = Vector2i(int(c[0]), int(c[1]))
+	layer = maxi(0, int(data.get("layer", 0)))
 	facing = int(data.get("facing", facing))
 	angle = float(data.get("angle", angle))
 	angular_velocity = float(data.get("angular_velocity", 0.0))

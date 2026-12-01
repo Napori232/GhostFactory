@@ -23,6 +23,12 @@ var effect_amp_cap: float = 2.2
 var effect_range_cap: float = 2.4
 ## 拆除返还比例：0=白拆，1=全额。v15.3 定为 0.7（拆除有成本，但不惩罚试错）。
 var salvage_ratio: float = 0.7
+## 立体机关（Z 轴多层堆叠）全局参数，默认安全值由 Data/game.json 覆盖。
+var max_layers: int = 3
+var layer_height: float = 1.65
+var elevation_range_bonus: float = 0.12
+var vertical_strike_bonus: float = 1.45
+var vertical_dist_weight: float = 0.55
 
 
 ## 从 game.json 的字典构造配置；缺字段时回退到安全默认值。
@@ -46,4 +52,9 @@ static func FromDictionary(data: Dictionary) -> SimConfig:
 	c.effect_amp_cap = maxf(1.0, float(data.get("effect_amp_cap", 2.2)))
 	c.effect_range_cap = maxf(1.0, float(data.get("effect_range_cap", 2.4)))
 	c.salvage_ratio = clampf(float(data.get("salvage_ratio", 0.7)), 0.0, 1.0)
+	c.max_layers = maxi(1, int(data.get("max_layers", 3)))
+	c.layer_height = maxf(0.8, float(data.get("layer_height", 1.65)))
+	c.elevation_range_bonus = maxf(0.0, float(data.get("elevation_range_bonus", 0.12)))
+	c.vertical_strike_bonus = maxf(1.0, float(data.get("vertical_strike_bonus", 1.45)))
+	c.vertical_dist_weight = clampf(float(data.get("vertical_dist_weight", 0.55)), 0.1, 2.0)
 	return c

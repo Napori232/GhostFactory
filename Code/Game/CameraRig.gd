@@ -54,9 +54,16 @@ var _eye_seeded: bool = false
 var _grid: SimGrid
 var _target_yaw: float = 45.0
 var _dist_current: float = 16.5
+var _focus_y: float = 0.0
+var _target_focus_y: float = 0.0
 var _limits := Rect2(-5.0, -5.0, 10.0, 10.0)
 var _shake: float = 0.0
 @onready var _scene_camera: Camera3D = get_node_or_null("Camera3D")
+
+
+## 平滑抬升俯视焦点高度（切换 Z 轴施工层时让镜头顺滑跟上）。
+func SetFocusLayerHeight(layer_y: float) -> void:
+	_target_focus_y = maxf(0.0, layer_y * 0.72)
 
 
 ## 短促的镜头震动。纯表现，不影响任何判定。
@@ -99,6 +106,8 @@ func Reset() -> void:
 	focus = Vector2.ZERO
 	_target_yaw = 45.0
 	_dist_current = DISTANCES[zoom_index]
+	_focus_y = 0.0
+	_target_focus_y = 0.0
 	_eye_seeded = false
 	_eye_velocity = Vector3.ZERO
 	_plan_seeded = false
@@ -231,12 +240,12 @@ func _enter_eye() -> void:
 		camera.look_at(eye_pos + EyeDir(eye_yaw, eye_pitch), Vector3.UP)
 
 
-## 第一人称精准对焦到某处世界坐标（如开局新鬼或当前选中实体），站在近距斜前方直视它。
-func FocusEyeOn(target_world: Vector2, dist: float = 3.9, height: float = 1.55) -> void:
+## 第一人称精准对焦到某处世界坐标（支持高层目标高度 target_y），站在近距斜前方直视它。
+func FocusEyeOn(target_world: Vector2, dist: float = 3.9, height: float = 1.55, target_y: float = 0.52) -> void:
 	var yaw := deg_to_rad(yaw_deg)
 	var offset := Vector2(sin(yaw), cos(yaw)) * maxf(1.8, dist)
 	eye_pos = Vector3(target_world.x + offset.x, clampf(height, EYE_MIN_Y, EYE_MAX_Y), target_world.y + offset.y)
-	var target3 := Vector3(target_world.x, 0.52, target_world.y)
+	var target3 := Vector3(target_world.x, target_y, target_world.y)
 	var d := target3 - eye_pos
 	eye_yaw = atan2(-d.x, -d.z)
 	var horiz := maxf(0.01, Vector2(d.x, d.z).length())
@@ -304,6 +313,7 @@ func _update_build(dt: float) -> void:
 	var k := 1.0 - exp(-9.0 * dt)
 	yaw_deg = lerpf(yaw_deg, _target_yaw, k)
 	_dist_current = lerpf(_dist_current, DISTANCES[zoom_index], k)
+	_focus_y = lerpf(_focus_y, _target_focus_y, k)
 	_shake = move_toward(_shake, 0.0, dt * 1.8)
 	_apply(_dist_current)
 
@@ -395,6 +405,7 @@ func _update_plan(dt: float) -> void:
 		Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT),
 		Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT))
 	StepPlan(dt, intent, Input.is_key_pressed(KEY_SHIFT))
+	_shake = move_toward(_shake, 0.0, dt * 1.8)
 	_plan_center = _GridCenter()
 	_apply_plan()
 
@@ -426,8 +437,11 @@ func _apply_plan() -> void:
 		clampf(plan_pos.x, -max_shift, max_shift),
 		clampf(plan_pos.z, -max_shift, max_shift))
 	var center := _plan_center + Vector3(shift.x, 0.0, shift.y)
-	camera.position = center + dir * _plan_dist
-	camera.look_at(center, Vector3.UP)
+	var shake_offset := Vector3.ZERO
+	if _shake > 0.0005:
+		shake_offset = Vector3(randf_range(-1.0, 1.0), randf_range(-0.6, 0.6), randf_range(-1.0, 1.0)) * _shake
+	camera.position = center + dir * _plan_dist + shake_offset
+	camera.look_at(center + shake_offset * 0.4, Vector3.UP)
 
 
 func _apply(dist: float) -> void:
@@ -436,9 +450,9 @@ func _apply(dist: float) -> void:
 	var dir := Vector3(cos(pitch) * sin(yaw), sin(pitch), cos(pitch) * cos(yaw))
 	if camera == null:
 		return
-	var target := Vector3(focus.x, 0.4, focus.y)
+	var target := Vector3(focus.x, 0.4 + _focus_y, focus.y)
 	var shake_offset := Vector3.ZERO
 	if _shake > 0.0005:
 		shake_offset = Vector3(randf_range(-1.0, 1.0), randf_range(-0.6, 0.6), randf_range(-1.0, 1.0)) * _shake
-	camera.position = Vector3(focus.x, 0.0, focus.y) + dir * dist + shake_offset
+	camera.position = Vector3(focus.x, _focus_y, focus.y) + dir * dist + shake_offset
 	camera.look_at(target + shake_offset * 0.4, Vector3.UP)

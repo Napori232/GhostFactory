@@ -9,6 +9,8 @@ var _arm: Node3D
 var _arm_mat: StandardMaterial3D
 var _claw_mat: StandardMaterial3D
 var _is_belt: bool = false
+var _art_anim: AnimationPlayer
+var _art_glow_mats: Array = []
 
 
 func Bind(sim: Sim, swapper_id: int) -> void:
@@ -16,7 +18,7 @@ func Bind(sim: Sim, swapper_id: int) -> void:
 	var s: SimSwapper = sim.swappers.get(swapper_id)
 	if s != null:
 		_build(s)
-		position = Vector3(s.base.x, 0.0, s.base.y)
+		position = Vector3(s.base.x, sim.grid.LayerY(s.layer), s.base.y)
 
 
 func _build(s: SimSwapper) -> void:
@@ -26,6 +28,15 @@ func _build(s: SimSwapper) -> void:
 	var base_arr: Array = geo.get("base", [0.66, 0.24, 0.66])
 	var arm_len := float(geo.get("arm", 0.46))
 	_is_belt = s.source == "belt"
+
+	var art := ArtRegistry.InstantiateVisual("swapper", s.type_id, 1.05)
+	if bool(art.get("ok", false)):
+		add_child(art["root"] as Node3D)
+		var sockets: Dictionary = art.get("sockets", {})
+		_arm = sockets.get("ArmPivot", art.get("pivot")) as Node3D
+		_art_anim = art.get("anim") as AnimationPlayer
+		_art_glow_mats = art.get("glow_mats", [])
+		return
 
 	var base := MeshInstance3D.new()
 	var base_mesh := BoxMesh.new()
@@ -106,7 +117,7 @@ func Sync(sim: Sim, now: float, _dt: float) -> void:
 		visible = false
 		return
 	visible = true
-	position = Vector3(s.base.x, 0.0, s.base.y)
+	position = Vector3(s.base.x, sim.grid.LayerY(s.layer), s.base.y)
 	if _is_belt:
 		var dir := s.FacingDir()
 		rotation.y = atan2(dir.x, dir.y)
@@ -114,14 +125,23 @@ func Sync(sim: Sim, now: float, _dt: float) -> void:
 		var swing := sin(now * 2.2) * 0.55
 		if s.work_pulse > 0.0:
 			swing = lerpf(PI, 0.0, clampf(s.work_pulse / 0.5, 0.0, 1.0))
-		_arm.rotation.y = swing
+		if _arm != null:
+			_arm.rotation.y = swing
 	else:
 		rotation.y = 0.0
-		_arm.rotation.y = now * 1.15
+		if _arm != null:
+			_arm.rotation.y = now * 1.15
 
 	var glow := 0.0
 	if s.work_pulse > 0.0:
 		glow = clampf(s.work_pulse / 0.5, 0.0, 1.0)
-	_arm_mat.emission_energy_multiplier = glow * 1.7
-	_claw_mat.emission_energy_multiplier = 0.45 + glow * 2.5
-	_arm.scale = Vector3.ONE * (1.0 + glow * 0.10)
+	if _arm_mat != null:
+		_arm_mat.emission_energy_multiplier = glow * 1.7
+	if _claw_mat != null:
+		_claw_mat.emission_energy_multiplier = 0.45 + glow * 2.5
+	if _arm != null:
+		_arm.scale = Vector3.ONE * (1.0 + glow * 0.10)
+	for gm in _art_glow_mats:
+		(gm as StandardMaterial3D).emission_energy_multiplier = 0.3 + glow * 2.0
+	if _art_anim != null:
+		ArtRegistry.PlayAnim(_art_anim, "work" if s.work_pulse > 0.0 else "idle")

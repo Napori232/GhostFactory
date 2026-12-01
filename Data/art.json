@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "comment": "美术资产零代码接入清单。把 .glb / .gltf / .tscn / .png / .wav 按命名规范放入 Assets/Art/ 对应目录即可自动生效；未放入时自动回退到程序化占位。",
+  "root": "res://Assets/Art/",
+  "pixel_art_sprites": false,
+  "conventions": {
+    "cell_size_meters": 1.0,
+    "layer_height_meters": 1.65,
+    "forward_axis": "+Z",
+    "up_axis": "+Y",
+    "pivot": "bottom_center (0, 0, 0)",
+    "sockets": {
+      "ghost": ["BodyPivot", "HeadGlow", "FootAnchor", "AnimationPlayer"],
+      "mechanism": ["RodPivot", "HeadAnchor", "SlotAnchor", "EffectRing", "AnimationPlayer"],
+      "belt": ["TrackMesh", "AnimationPlayer"],
+      "swapper": ["ArmPivot", "ClawGlow", "AnimationPlayer"],
+      "crystal": ["Shell", "Core", "AnimationPlayer"],
+      "deck": ["DeckRoot", "PillarFrame", "GrateTop"],
+      "enemy": ["BodyPivot", "HpAnchor", "AnimationPlayer"]
+    },
+    "animations": {
+      "ghost": ["idle", "stand", "pulse", "fall", "strike"],
+      "mechanism": ["idle", "push", "unpowered"],
+      "belt": ["run", "idle"],
+      "swapper": ["idle", "work"],
+      "enemy": ["move", "chew", "hit"]
+    }
+  },
+  "categories": {
+    "ghost": { "model_dir": "models/ghosts/", "sprite_dir": "sprites/ghosts/", "default_height": 1.18 },
+    "mechanism": { "model_dir": "models/mechanisms/", "sprite_dir": "sprites/mechanisms/", "default_height": 0.72 },
+    "belt": { "model_dir": "models/belts/", "sprite_dir": "sprites/belts/", "default_height": 0.25 },
+    "swapper": { "model_dir": "models/swappers/", "sprite_dir": "sprites/swappers/", "default_height": 1.05 },
+    "crystal": { "model_dir": "models/crystals/", "sprite_dir": "sprites/crystals/", "default_height": 0.48 },
+    "deck": { "model_dir": "models/decks/", "sprite_dir": "sprites/decks/", "default_height": 1.65 },
+    "enemy": { "model_dir": "models/enemies/", "sprite_dir": "sprites/enemies/", "default_height": 1.02 },
+    "environment": { "model_dir": "models/environment/", "sprite_dir": "sprites/environment/", "default_height": 2.4 },
+    "avatar": { "model_dir": "models/avatar/", "sprite_dir": "sprites/avatar/", "default_height": 1.25 }
+  },
+  "overrides": {
+    "_example_comment": "如需对单个资产微调缩放/偏移/旋转，添加如 \"ghost/waver\": { \"scale\": [1.0, 1.0, 1.0], \"offset\": [0.0, 0.0, 0.0], \"rotation_deg\": [0.0, 0.0, 0.0], \"billboard_height\": 1.15 }"
+  }
+}

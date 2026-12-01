@@ -93,9 +93,9 @@ func _build_pill() -> void:
 	_pill.anchor_top = 0.0
 	_pill.anchor_right = 1.0
 	_pill.anchor_bottom = 0.0
-	_pill.offset_left = -444.0
+	_pill.offset_left = -196.0
 	_pill.offset_top = 96.0
-	_pill.offset_right = -270.0
+	_pill.offset_right = -16.0
 	_pill.offset_bottom = 132.0
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.08, 0.035, 0.13, 0.96)
@@ -134,10 +134,10 @@ func _build_panel() -> void:
 	_panel.anchor_top = 0.0
 	_panel.anchor_right = 1.0
 	_panel.anchor_bottom = 0.0
-	_panel.offset_left = -708.0
-	_panel.offset_top = 140.0
-	_panel.offset_right = -268.0
-	_panel.offset_bottom = 708.0
+	_panel.offset_left = -456.0
+	_panel.offset_top = 96.0
+	_panel.offset_right = -16.0
+	_panel.offset_bottom = 668.0
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.050, 0.036, 0.082, 0.95)
 	sb.border_color = ACCENT
@@ -348,6 +348,30 @@ func _build_page_scene() -> VBoxContainer:
 		mb.pressed.connect(func(): ActionRequested.emit("load_modifier", mid))
 		mrow.add_child(mb)
 
+	box.add_child(_section_label("Z 轴楼层与美术管线"))
+	var lrow := HBoxContainer.new()
+	lrow.add_theme_constant_override("separation", 4)
+	box.add_child(lrow)
+	for li in 3:
+		var lb := Button.new()
+		lb.text = "L%d" % li
+		lb.focus_mode = Control.FOCUS_NONE
+		lb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lb.custom_minimum_size = Vector2(0, 28)
+		lb.add_theme_font_size_override("font_size", 11)
+		var lval := li
+		lb.pressed.connect(func(): ActionRequested.emit("set_layer", lval))
+		lrow.add_child(lb)
+	var slb := Button.new()
+	slb.text = "层切(Z)"
+	slb.focus_mode = Control.FOCUS_NONE
+	slb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slb.custom_minimum_size = Vector2(0, 28)
+	slb.add_theme_font_size_override("font_size", 11)
+	slb.pressed.connect(func(): ActionRequested.emit("toggle_slice", null))
+	lrow.add_child(slb)
+	_add_btn(box, "✦ 美术资产接入自检（打印报告并刷新缓存）", "art_audit", null, Palette.ACCENT)
+
 	box.add_child(_section_label("一键测试预设"))
 	var pg := _grid2()
 	box.add_child(pg)
@@ -511,9 +535,9 @@ func Tick(dt: float, speed_mult: float) -> void:
 	if bool(t["build_anywhere"]):
 		flags_str += " [ANY]"
 
-	_header_stats.text = "FPS %d · %.1fs (%s×) · 鬼%d 机%d 晶%d 魅%d%s" % [
+	_header_stats.text = "FPS %d · %.1fs (%s×) · 鬼%d 机%d 架%d 晶%d 魅%d%s" % [
 		fps, float(t["time"]), _fmt_speed(speed_mult),
-		int(t["ghosts"]), int(t["mechanisms"]), int(t["crystals"]), int(t["enemies"]),
+		int(t["ghosts"]), int(t["mechanisms"]), int(t.get("decks", 0)), int(t["crystals"]), int(t["enemies"]),
 		flags_str,
 	]
 	_pill_label.text = "DBG · %dFPS%s" % [fps, flags_str]
@@ -552,9 +576,9 @@ func _format_telemetry(t: Dictionary, fps: int, speed_mult: float) -> String:
 	lines.append("Budget: %d  Breaches: %d/%d  Outlaws: %d" % [
 		int(t["budget"]), int(t["breaches"]), int(t["max_breaches"]), int(t["outlaws"]),
 	])
-	lines.append("Entities: G=%d(立正%d) M=%d(发力%d) C=%d B=%d S=%d E=%d" % [
+	lines.append("Entities: G=%d(立正%d) M=%d(发力%d) D=%d C=%d B=%d S=%d E=%d" % [
 		int(t["ghosts"]), int(t["standing"]), int(t["mechanisms"]), int(t["pushing"]),
-		int(t["crystals"]), int(t["belts"]), int(t["swappers"]), int(t["enemies"]),
+		int(t.get("decks", 0)), int(t["crystals"]), int(t["belts"]), int(t["swappers"]), int(t["enemies"]),
 	])
 	lines.append("Field Peak: %.3f (Dmg %.2f / Clr %.2f)  Resonance: %.0f%%" % [
 		float(t["field_peak"]), _sim.DamageLine(), _sim.ClearLine(), float(t["resonance_charge"]) * 100.0,

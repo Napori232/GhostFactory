@@ -1,0 +1,20 @@
+{
+  "id": "lifter",
+  "name": "顶升机关",
+  "proverb": "向上穿过机架托起头顶的鬼——把地面留给物流，把高空留给叠波。",
+  "role": "独立机关 · 垂直顶升上层鬼",
+  "effect": "lift",
+  "cost": 7,
+  "reach": 1.65,
+  "force": 13.5,
+  "lever": 0.45,
+  "push_period": 2.0,
+  "energy_per_push": 1.0,
+  "head_radius": 0.26,
+  "geometry": {
+    "base": [0.76, 0.28, 0.76],
+    "rod_radius": 0.10,
+    "color": "#b4986a",
+    "slot_color": "#64e8d2"
+  }
+}

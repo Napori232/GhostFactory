@@ -17,7 +17,7 @@
   "outlaw_pressure": 0.5,
   "aggro_radius": 7.0,
   "outlaw_attack_time": 2.6,
-  "unlocks": ["waver", "relay", "hammer", "pendulum", "hum", "lantern", "pusher", "crank", "belt", "express", "arm", "hand", "crystal", "cell"],
+  "unlocks": ["waver", "relay", "hammer", "pendulum", "hum", "lantern", "pusher", "crank", "lifter", "gantry", "belt", "express", "elevator", "arm", "hand", "crystal", "cell"],
   "initial": [
     { "kind": "ghost", "type": "waver", "cell": [10, 10], "facing": 0 },
     { "kind": "mechanism", "type": "pusher", "cell": [11, 10], "facing": 2 },

@@ -16,6 +16,9 @@ var _boss_shards: Node3D
 var _hp_root: Node3D
 var _hp_fill: MeshInstance3D
 var _hp_fill_mat: StandardMaterial3D
+var _art_anim: AnimationPlayer
+var _art_glow_mats: Array = []
+var _art_sprite: Sprite3D
 
 
 func Bind(sim: Sim, enemy_id: int) -> void:
@@ -48,6 +51,27 @@ func _build(sim: Sim) -> void:
 	_body_scale = 0.9 + tank * 0.35 + (0.18 if armored else 0.0)
 	if boss:
 		_body_scale = 2.0
+
+	var archetype := "normal"
+	if boss:
+		archetype = "boss"
+	elif armored:
+		archetype = "armored"
+	elif fast > 0.45:
+		archetype = "fast"
+
+	var art := ArtRegistry.InstantiateVisual("enemy", archetype, 1.02)
+	if bool(art.get("ok", false)):
+		add_child(art["root"] as Node3D)
+		_art_anim = art.get("anim") as AnimationPlayer
+		_art_glow_mats = art.get("glow_mats", [])
+		_art_sprite = art.get("sprite") as Sprite3D
+		if not boss:
+			_build_hp_bar()
+			var hp_anchor := art.get("sockets", {}).get("HpAnchor") as Node3D
+			if hp_anchor != null and _hp_root != null:
+				_hp_root.position = hp_anchor.position
+		return
 
 	_base_albedo = Color(0.09, 0.05, 0.12)
 	_body_mat = Palette.Rim(_base_albedo, Palette.ENEMY, 0.9)
@@ -230,9 +254,16 @@ func Sync(sim: Sim, now: float, dt: float) -> void:
 
 	var hp := e.HealthRatio()
 	var flash := clampf(_hit_flash / 0.16, 0.0, 1.0)
-	var dmg_col := _base_albedo.lerp(Color(0.45, 0.08, 0.14), (1.0 - hp) * 0.75)
-	_body_mat.albedo_color = dmg_col.lerp(Color(0.95, 0.90, 0.75), flash * 0.6)
-	_body_mat.emission_energy_multiplier = _base_emission + (1.0 - hp) * 1.1 + flash * 1.8
+	if _body_mat != null:
+		var dmg_col := _base_albedo.lerp(Color(0.45, 0.08, 0.14), (1.0 - hp) * 0.75)
+		_body_mat.albedo_color = dmg_col.lerp(Color(0.95, 0.90, 0.75), flash * 0.6)
+		_body_mat.emission_energy_multiplier = _base_emission + (1.0 - hp) * 1.1 + flash * 1.8
+	for gm in _art_glow_mats:
+		(gm as StandardMaterial3D).emission_energy_multiplier = 0.4 + (1.0 - hp) * 1.2 + flash * 2.0
+	if _art_sprite != null:
+		_art_sprite.modulate = Color.WHITE.lerp(Color(1.0, 0.45, 0.50), (1.0 - hp) * 0.45).lerp(Color(1.0, 0.98, 0.85), flash * 0.75)
+	if _art_anim != null:
+		ArtRegistry.PlayAnim(_art_anim, "chew" if e.attack_timer > 0.0 else "move")
 
 	if _hp_root != null:
 		_hp_root.visible = hp < 0.995

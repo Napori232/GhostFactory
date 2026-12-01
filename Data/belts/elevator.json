@@ -1,0 +1,14 @@
+{
+  "id": "elevator",
+  "name": "升降梯",
+  "proverb": "不耗鬼能，把鬼晶送上头顶那一层；要下来，让高空带面悬边直落即可。",
+  "role": "立体物流 · 垂直提升鬼晶",
+  "cost": 6,
+  "speed": 1.4,
+  "capacity": 2,
+  "vertical": 1,
+  "geometry": {
+    "color": "#5a7490",
+    "stripe": "#74f0d8"
+  }
+}

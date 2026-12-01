@@ -1,0 +1,97 @@
+{
+  "id": "05",
+  "name": "第五夜 · 叠构高塔",
+  "subtitle": "立体机关 · 龙门机架多层叠放 · 顶升机 / 升降梯 / 高空俯砸",
+  "badge": "立体机巧 · Z 轴终夜",
+  "featured_ghosts": ["hammer", "pendulum", "anchor"],
+  "next_level": "",
+  "start_zoom": 2,
+  "max_layers": 3,
+  "grid": { "w": 15, "h": 15 },
+  "buildable": { "x": 5, "y": 5, "w": 5, "h": 5 },
+  "center_radius": 1.7,
+  "spawn_radius": 10.5,
+  "max_breaches": 10,
+  "budget": 65,
+  "allow_outlaw": true,
+  "expand_per_wave": 1,
+  "outlaw_pressure": 0.5,
+  "aggro_radius": 6.8,
+  "outlaw_attack_time": 2.6,
+  "unlocks": [
+    "waver", "swing", "lantern", "hum", "toll", "relay", "anchor",
+    "hammer", "prop", "pendulum",
+    "pusher", "crank", "lifter", "tuner", "amp", "reach",
+    "gantry",
+    "belt", "express", "elevator", "arm", "hand", "crystal", "cell"
+  ],
+  "initial_decks": [
+    { "type": "gantry", "cell": [6, 6], "layer": 1 },
+    { "type": "gantry", "cell": [5, 8], "layer": 1 },
+    { "type": "gantry", "cell": [5, 9], "layer": 1 },
+    { "type": "gantry", "cell": [8, 6], "layer": 1 }
+  ],
+  "initial": [
+    { "kind": "mechanism", "type": "lifter", "cell": [6, 6], "facing": 0, "layer": 0 },
+    { "kind": "ghost", "type": "waver", "cell": [6, 6], "facing": 0, "layer": 1 },
+    { "kind": "mechanism", "type": "pusher", "cell": [5, 8], "facing": 1, "layer": 1 },
+    { "kind": "ghost", "type": "hammer", "cell": [5, 9], "facing": 0, "layer": 1 },
+    { "kind": "ghost", "type": "pendulum", "cell": [6, 9], "facing": 0, "layer": 0 },
+    { "kind": "belt", "type": "elevator", "cell": [8, 6], "facing": 0, "layer": 0 }
+  ],
+  "initial_crystals": [
+    { "cell": [6, 5], "charge": 5, "layer": 0 },
+    { "cell": [5, 6], "charge": 5, "layer": 0 },
+    { "cell": [8, 6], "charge": 0, "layer": 1 }
+  ],
+  "hints": [
+    { "when": "lab_prep", "text": "试机阶段：地盘紧凑，向 Z 轴要空间！按 [ / ] 切楼层（Z 切透视）：给西北底层的「顶升机关」插晶可直顶二层翘脚鬼；给西南二层机关插晶可让二层锤鬼高空重锤一层摆锤！" },
+    { "when": "no_mechanism", "text": "按 T 放龙门机架搭出二/三层（下层仍可跑传送带与顶升机），把两只同频鬼上下叠在同一列也能烧出金白清场线！" },
+    { "when": "no_power", "text": "拖充能鬼晶进底层顶升机，或丢上东侧升降梯直接送上二层；高空传送带悬边会让鬼晶顺重力直落低层！" },
+    { "when": "outlaw", "text": "领地外空间有限时优先向上叠层，避免越界引魅；越界造物守到清波扩地即可收编。" },
+    { "when": "resonance", "text": "二/三层高层鬼享有射程俯射加成，与地面鬼立体同拍更易引爆全场共振！" },
+    { "when": "default", "text": "按 [ / ] 切换 L0/L1/L2 施工层，Z 键一键隐藏上层透视底层物流；用顶升机、升降梯与高空俯砸筑起立体工场！" }
+  ],
+  "waves": [
+    {
+      "prep": 32.0,
+      "groups": [
+        { "count": 4, "interval": 2.0, "center_deg": 225, "arc_deg": 50, "hp": 50, "speed": 0.55 }
+      ]
+    },
+    {
+      "prep": 28.0,
+      "groups": [
+        { "count": 5, "interval": 1.8, "center_deg": 180, "arc_deg": 60, "hp": 60, "speed": 0.55 },
+        { "count": 4, "interval": 1.5, "center_deg": 0, "arc_deg": 50, "hp": 32, "speed": 0.95 }
+      ]
+    },
+    {
+      "prep": 26.0,
+      "groups": [
+        { "count": 2, "interval": 2.6, "center_deg": 270, "arc_deg": 25, "hp": 140, "speed": 0.42, "armor": 0.45 },
+        { "count": 5, "interval": 1.8, "center_deg": 90, "arc_deg": 80, "hp": 60, "speed": 0.58 }
+      ]
+    },
+    {
+      "prep": 26.0,
+      "groups": [
+        { "count": 10, "interval": 1.3, "center_deg": 0, "arc_deg": 360, "hp": 30, "speed": 0.95 }
+      ]
+    },
+    {
+      "prep": 32.0,
+      "groups": [
+        { "count": 1, "interval": 1.0, "center_deg": 315, "arc_deg": 0, "hp": 360, "speed": 0.21, "armor": 0.20, "boss": true, "radius": 9.2 },
+        { "count": 6, "interval": 1.5, "center_deg": 0, "arc_deg": 360, "hp": 30, "speed": 0.95 }
+      ]
+    }
+  ],
+  "rewards": [
+    { "budget": 43 },
+    { "budget": 42 },
+    { "budget": 46 },
+    { "budget": 52 },
+    { "budget": 58, "expand": 2 }
+  ]
+}

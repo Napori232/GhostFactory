@@ -6,6 +6,11 @@ extends Node3D
 var id: int = -1
 var _rod: MeshInstance3D
 var _head: MeshInstance3D
+var _lift_rod: MeshInstance3D
+var _lift_head: MeshInstance3D
+var _lift_beam_mat: StandardMaterial3D
+var _lift_len: float = 0.34
+var _layer_h: float = 1.65
 var _slot: MeshInstance3D
 var _slot_mat: StandardMaterial3D
 var _base_mat: StandardMaterial3D
@@ -16,14 +21,17 @@ var _ring_mat: StandardMaterial3D
 var _warn_ring: MeshInstance3D
 var _warn_mat: StandardMaterial3D
 var _effect: String = "push"
+var _art_anim: AnimationPlayer
+var _art_glow_mats: Array = []
 
 
 func Bind(sim: Sim, mech_id: int) -> void:
 	id = mech_id
+	_layer_h = sim.grid.layer_height
 	var m: SimMechanism = sim.mechanisms.get(mech_id)
 	if m != null:
 		_build(m)
-		position = Vector3(m.base.x, 0.0, m.base.y)
+		position = Vector3(m.base.x, sim.grid.LayerY(m.layer), m.base.y)
 
 
 func _build(m: SimMechanism) -> void:
@@ -33,6 +41,15 @@ func _build(m: SimMechanism) -> void:
 	var base_arr: Array = geo.get("base", [0.78, 0.32, 0.78])
 	_reach = m.reach
 	_effect = m.effect
+
+	var art := ArtRegistry.InstantiateVisual("mechanism", m.type_id, 0.72)
+	if bool(art.get("ok", false)):
+		add_child(art["root"] as Node3D)
+		_art_anim = art.get("anim") as AnimationPlayer
+		_art_glow_mats = art.get("glow_mats", [])
+		_build_warn_ring(float(base_arr[1]) + 0.06)
+		_build_slot(float(base_arr[1]), slot_color)
+		return
 
 	_base_mat = Palette.Solid(base_color.darkened(0.35), 0.7, 0.35)
 	var base := MeshInstance3D.new()
@@ -55,6 +72,11 @@ func _build(m: SimMechanism) -> void:
 	add_child(collar)
 
 	_build_warn_ring(float(base_arr[1]) + 0.04)
+
+	if m.IsVerticalLift():
+		_build_lift_parts(base_color, slot_color, float(base_arr[1]))
+		_build_slot(float(base_arr[1]), slot_color)
+		return
 
 	if m.ModifiesGhosts():
 		_build_modifier_parts(m, base_color, slot_color, float(base_arr[1]))
@@ -97,6 +119,47 @@ func _build(m: SimMechanism) -> void:
 	add_child(_head)
 
 	_build_slot(float(base_arr[1]), slot_color)
+
+
+## 顶升机关（effect="lift"）：垂直向上伸出液压顶柱与发光托盘，穿透龙门机架顶起上一层的鬼。
+func _build_lift_parts(base_color: Color, slot_color: Color, bh: float) -> void:
+	# 外套筒
+	var sleeve := MeshInstance3D.new()
+	var sm := CylinderMesh.new()
+	sm.top_radius = 0.14
+	sm.bottom_radius = 0.18
+	sm.height = 0.32
+	sm.radial_segments = 16
+	sleeve.mesh = sm
+	sleeve.material_override = Palette.Solid(base_color.darkened(0.18), 0.75, 0.32)
+	sleeve.position = Vector3(0, bh + 0.16, 0)
+	add_child(sleeve)
+
+	# 伸缩垂直活塞杆
+	_lift_rod = MeshInstance3D.new()
+	var rm := CylinderMesh.new()
+	rm.top_radius = 0.075
+	rm.bottom_radius = 0.085
+	rm.height = 1.0
+	rm.radial_segments = 14
+	_lift_rod.mesh = rm
+	_lift_rod.material_override = Palette.Solid(base_color.lightened(0.24), 0.88, 0.22)
+	_lift_rod.position = Vector3(0, bh + 0.18, 0)
+	_lift_rod.scale = Vector3(1.0, 0.34, 1.0)
+	add_child(_lift_rod)
+
+	# 顶部托举压盘（通电时升至 y = _layer_h + 0.04 直接贴紧上层鬼底！）
+	_lift_head = MeshInstance3D.new()
+	var hm := CylinderMesh.new()
+	hm.top_radius = 0.24
+	hm.bottom_radius = 0.16
+	hm.height = 0.10
+	hm.radial_segments = 16
+	_lift_head.mesh = hm
+	_lift_beam_mat = Palette.Glow(slot_color, 0.2)
+	_lift_head.material_override = _lift_beam_mat
+	_lift_head.position = Vector3(0, bh + 0.36, 0)
+	add_child(_lift_head)
 
 
 func _build_modifier_parts(m: SimMechanism, base_color: Color, slot_color: Color, bh: float) -> void:
@@ -188,7 +251,7 @@ func Sync(sim: Sim, now: float, dt: float) -> void:
 		visible = false
 		return
 	visible = true
-	position = Vector3(m.base.x, 0.0, m.base.y)
+	position = Vector3(m.base.x, sim.grid.LayerY(m.layer), m.base.y)
 	var dir := m.PushDir()
 	rotation.y = atan2(dir.x, dir.y)
 
@@ -198,6 +261,15 @@ func Sync(sim: Sim, now: float, dt: float) -> void:
 		_rod.scale = Vector3(1, 1, _rod_len)
 		_rod.position.z = _rod_len * 0.5
 		_head.position.z = _rod_len
+	if _lift_rod != null:
+		var target_y := (_layer_h - 0.18) if m.pushing else 0.34
+		_lift_len = lerpf(_lift_len, target_y, clampf(dt * 12.0, 0.0, 1.0))
+		_lift_rod.scale = Vector3(1.0, maxf(0.15, _lift_len), 1.0)
+		_lift_rod.position.y = 0.24 + _lift_len * 0.5
+		if _lift_head != null:
+			_lift_head.position.y = 0.24 + _lift_len + 0.04
+		if _lift_beam_mat != null:
+			_lift_beam_mat.emission_energy_multiplier = (1.1 + 0.45 * sin(now * 8.0)) if m.pushing else 0.12
 	if _ring != null:
 		_ring.visible = true
 		var s := 1.0 if not m.pushing else (1.0 + 0.11 * sin(now * 4.5))
@@ -237,6 +309,11 @@ func Sync(sim: Sim, now: float, dt: float) -> void:
 	var glow := 0.0
 	if m.pushing:
 		glow = 0.45 + 0.35 * sin(now * 18.0)
-	_base_mat.emission_enabled = glow > 0.0
-	_base_mat.emission = Palette.MECH
-	_base_mat.emission_energy_multiplier = glow
+	if _base_mat != null:
+		_base_mat.emission_enabled = glow > 0.0
+		_base_mat.emission = Palette.MECH
+		_base_mat.emission_energy_multiplier = glow
+	for gm in _art_glow_mats:
+		(gm as StandardMaterial3D).emission_energy_multiplier = glow * 1.4
+	if _art_anim != null:
+		ArtRegistry.PlayAnim(_art_anim, "push" if m.pushing else "idle")

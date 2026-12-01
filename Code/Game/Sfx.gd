@@ -141,6 +141,11 @@ func _build_streams() -> void:
 	_streams["ui_click"] = _tone(0.04, 640.0, 520.0, 0, 0.12, 0.0, 3.5)
 	_streams["win"] = _arpeggio(0.9, [262.0, 330.0, 392.0, 523.0], 0.16)
 	_streams["ambient"] = _ambient_drone(4.0)
+	# 若 Assets/Art/audio/<name>.wav|.ogg|.mp3 存在，自动用正式音频覆盖程序化合成音
+	for sfx_name in _streams.keys():
+		var custom := ArtRegistry.LoadAudio(String(sfx_name))
+		if custom != null:
+			_streams[sfx_name] = custom
 
 
 func _ambient_drone(duration: float) -> AudioStreamWAV:

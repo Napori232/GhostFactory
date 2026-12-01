@@ -17,6 +17,7 @@ const KIND_MECH := "mechanism"
 const KIND_CRYSTAL := "crystal"
 const KIND_SWAPPER := "swapper"
 const KIND_BELT := "belt"
+const KIND_DECK := "deck"
 
 const PLAYING := &"playing"
 const FAILED := &"failed"
@@ -35,8 +36,11 @@ var mechanisms: Dictionary = {}  # id:int -> SimMechanism
 var crystals: Dictionary = {}    # id:int -> SimCrystal
 var swappers: Dictionary = {}    # id:int -> SimSwapper
 var belts: Dictionary = {}       # id:int -> SimBelt
+var decks: Dictionary = {}       # id:int -> SimDeck（layer >= 1 龙门承重机架）
 var enemies: Dictionary = {}     # id:int -> SimEnemy
-var cells: Dictionary = {}       # Vector2i -> {"kind": String, "id": int}
+var cells: Dictionary = {}       # Vector2i -> {"kind": String, "id": int}（层 0 兼容镜像，统一经 _set_cell/_erase_cell 维护）
+var cells_3d: Dictionary = {}    # Vector3i(x, y, layer) -> {"kind": String, "id": int}（全层实体占用唯一真相）
+var deck_cells: Dictionary = {}  # Vector3i(x, y, layer) -> deck_id:int（全层承重机架唯一真相）
 
 var paused: bool = false
 ## 试机锁定：准备阶段暂停波次倒计时，物理 / 机关 / 鬼 / 物流仍 20 Hz 实时运转，供零压迫探索规律。
@@ -92,6 +96,7 @@ var _mech_defs: Dictionary = {}
 var _crystal_defs: Dictionary = {}
 var _swapper_defs: Dictionary = {}
 var _belt_defs: Dictionary = {}
+var _deck_defs: Dictionary = {}
 
 
 ## 建立一局。level_data 见 Data/levels/*.json。
@@ -109,11 +114,14 @@ func Setup(level_data: Dictionary, cfg: SimConfig) -> void:
 	)
 	field = SimField.new()
 	field.speed = config.wave_speed
+	field.vertical_weight = config.vertical_dist_weight
 	economy = SimEconomy.new()
 	grid = SimGrid.new()
 
 	var grid_def: Dictionary = level.get("grid", {})
 	var build_def: Dictionary = level.get("buildable", {})
+	var max_l := int(level.get("max_layers", config.max_layers))
+	var layer_h := float(level.get("layer_height", config.layer_height))
 	grid.Configure(
 		int(grid_def.get("w", 13)),
 		int(grid_def.get("h", 13)),
@@ -122,7 +130,9 @@ func Setup(level_data: Dictionary, cfg: SimConfig) -> void:
 			int(build_def.get("x", 0)),
 			int(build_def.get("y", 0)),
 			int(build_def.get("w", int(grid_def.get("w", 13)))),
-			int(build_def.get("h", int(grid_def.get("h", 13))))))
+			int(build_def.get("h", int(grid_def.get("h", 13))))),
+		max_l,
+		layer_h)
 
 	center_radius = float(level.get("center_radius", 1.6))
 	max_breaches = maxi(1, int(level.get("max_breaches", 10)))
@@ -199,12 +209,23 @@ func Setup(level_data: Dictionary, cfg: SimConfig) -> void:
 	_crystal_defs.clear()
 	_swapper_defs.clear()
 	_belt_defs.clear()
+	_deck_defs.clear()
+	_clear_entities()
 
+	for entry in level.get("initial_decks", []):
+		if entry is Dictionary:
+			var dcell: Array = entry.get("cell", [0, 0])
+			var dlayer := maxi(1, int(entry.get("layer", 1)))
+			var dtype := String(entry.get("type", "gantry"))
+			var dfacing := int(entry.get("facing", 0))
+			if _create_deck(dtype, Vector2i(int(dcell[0]), int(dcell[1])), dlayer, dfacing) == null:
+				push_error("Sim: 初始机架创建失败 " + str(entry))
 	for entry in level.get("initial", []):
 		_place_initial(entry)
 	for entry in level.get("initial_crystals", []):
 		var cdata: Array = entry.get("cell", [0, 0])
-		var c := _create_crystal(String(entry.get("type", "crystal")), Vector2i(int(cdata[0]), int(cdata[1])), float(entry.get("charge", 0.0)))
+		var clayer := maxi(0, int(entry.get("layer", 0)))
+		var c := _create_crystal(String(entry.get("type", "crystal")), Vector2i(int(cdata[0]), int(cdata[1])), float(entry.get("charge", 0.0)), true, -1, clayer)
 		if c == null:
 			push_error("Sim: 初始鬼晶放置失败 " + str(entry))
 
@@ -281,9 +302,58 @@ func WavePressureBonus() -> int:
 	return int(round(float(outlaw_count) * outlaw_pressure))
 
 
-## 查询格子上的东西；没有返回空字典。
-func CellEntity(cell: Vector2i) -> Dictionary:
-	return cells.get(cell, {})
+## 查询格子上的东西（默认层 0）；没有返回空字典。
+func CellEntity(cell: Vector2i, layer: int = 0) -> Dictionary:
+	return _get_cell(cell, layer)
+
+
+## 指定 (cell, layer) 上是否已有实体占据。
+func HasEntityAt(cell: Vector2i, layer: int = 0) -> bool:
+	return _has_cell(cell, layer)
+
+
+## 指定 (cell, layer) 处是否有龙门机架（layer >= 1）。没有返回 null。
+func DeckAt(cell: Vector2i, layer: int) -> SimDeck:
+	if layer < 1:
+		return null
+	var did := int(deck_cells.get(SimGrid.CellKey(cell, layer), -1))
+	return decks.get(did) if did >= 0 else null
+
+
+## 指定 (cell, layer) 是否有物理承重台面可供落脚：层 0 地面恒为 true；上层需已建龙门机架。
+func HasFloorSupport(cell: Vector2i, layer: int = 0) -> bool:
+	if not grid.InField3(cell, layer):
+		return false
+	if layer == 0:
+		return true
+	return deck_cells.has(SimGrid.CellKey(cell, layer))
+
+
+## 指定 (cell, layer) 是否可新建一块龙门机架：layer >= 1，且本层尚未建机架、正下方已有承重面。
+func CanBuildDeckAt(cell: Vector2i, layer: int) -> bool:
+	if layer < 1 or not grid.InField3(cell, layer):
+		return false
+	if not CanBuildAt(cell):
+		return false
+	if deck_cells.has(SimGrid.CellKey(cell, layer)):
+		return false
+	return HasFloorSupport(cell, layer - 1)
+
+
+## 某格最高有实体的层（没有返回 -1）；给视图 / 拾取 / 越界拆毁用。
+func TopEntityLayer(cell: Vector2i) -> int:
+	for l in range(grid.max_layers - 1, -1, -1):
+		if _has_cell(cell, l):
+			return l
+	return -1
+
+
+## 某格最高承重台面层（至少 0）。
+func TopSupportLayer(cell: Vector2i) -> int:
+	for l in range(grid.max_layers - 1, 0, -1):
+		if deck_cells.has(SimGrid.CellKey(cell, l)):
+			return l
+	return 0
 
 
 ## 某类定义的成本（没有定义返回 0）。
@@ -300,20 +370,64 @@ func _salvage_value(cost: int) -> int:
 	return maxi(0, int(floor(float(cost) * config.salvage_ratio + 0.0001)))
 
 
-## 某格是不是越界造物（在领地外，但仍建成了）。
-func IsOutlaw(cell: Vector2i) -> bool:
+## 某格（指定层或任意层）是不是越界造物（在领地外，但仍建成了）。
+func IsOutlaw(cell: Vector2i, layer: int = 0) -> bool:
 	if debug_build_anywhere:
 		return false
 	if not allow_outlaw:
 		return false
 	if grid.InBuildArea(cell):
 		return false
-	var entry: Dictionary = cells.get(cell, {})
-	if entry.is_empty():
-		return false
-	if String(entry.get("kind", "")) == KIND_CRYSTAL:
-		return false
-	return true
+	var entry := _get_cell(cell, layer)
+	if not entry.is_empty():
+		return String(entry.get("kind", "")) != KIND_CRYSTAL
+	return layer >= 1 and deck_cells.has(SimGrid.CellKey(cell, layer))
+
+
+func _set_cell(cell: Vector2i, layer: int, entry: Dictionary) -> void:
+	var k := SimGrid.CellKey(cell, layer)
+	cells_3d[k] = entry
+	if layer == 0:
+		cells[cell] = entry
+
+
+func _erase_cell(cell: Vector2i, layer: int) -> void:
+	var k := SimGrid.CellKey(cell, layer)
+	cells_3d.erase(k)
+	if layer == 0:
+		cells.erase(cell)
+
+
+func _has_cell(cell: Vector2i, layer: int = 0) -> bool:
+	return cells_3d.has(SimGrid.CellKey(cell, layer))
+
+
+func _get_cell(cell: Vector2i, layer: int = 0) -> Dictionary:
+	return cells_3d.get(SimGrid.CellKey(cell, layer), {})
+
+
+## 计算两处 3D 坐标的加权距离（用于立体充能 / 接力 / 改鬼机关 / 跨层搬运）。
+func _dist3(pos_a: Vector2, layer_a: int, pos_b: Vector2, layer_b: int) -> float:
+	if layer_a == layer_b:
+		return pos_a.distance_to(pos_b)
+	var dz := float(layer_a - layer_b) * grid.layer_height * config.vertical_dist_weight
+	return sqrt(pos_a.distance_squared_to(pos_b) + dz * dz)
+
+
+## 计算一颗鬼晶在世界中的 3D 位置（供 3D 特效弧线与视觉使用）。
+func CrystalWorld3(c: SimCrystal) -> Vector3:
+	if c == null:
+		return Vector3.ZERO
+	if c.slotted_in >= 0 and mechanisms.has(c.slotted_in):
+		var m: SimMechanism = mechanisms[c.slotted_in]
+		return Vector3(m.base.x, grid.LayerY(m.layer) + 0.72, m.base.y)
+	if c.ride_belt >= 0 and belts.has(c.ride_belt):
+		var b: SimBelt = belts[c.ride_belt]
+		return Vector3(b.base.x, grid.LayerY(b.layer) + 0.27, b.base.y)
+	if c.cell.x >= 0:
+		var w := grid.CellToWorld(c.cell)
+		return Vector3(w.x, grid.LayerY(c.layer) + 0.34, w.y)
+	return Vector3.ZERO
 
 
 # ---------------------------------------------------------------------------
@@ -321,7 +435,9 @@ func IsOutlaw(cell: Vector2i) -> bool:
 # ---------------------------------------------------------------------------
 
 ## 建造是否允许落在这一格：领地内永远可以；领地外要看关卡是否放开越界（或调试全图可建）。
-func CanBuildAt(cell: Vector2i) -> bool:
+func CanBuildAt(cell: Vector2i, layer: int = 0) -> bool:
+	if not grid.InLayer(layer):
+		return false
 	if debug_build_anywhere:
 		return grid.InField(cell)
 	if grid.InBuildArea(cell):
@@ -336,14 +452,29 @@ func CanAffordBuild(kind: String, type_id: String) -> bool:
 	return economy.CanAfford(CostOf(kind, type_id))
 
 
-## 尝试在 cell 上建造。返回 {"ok": bool, "reason": String, "id": int}。
-func Build(kind: String, type_id: String, cell: Vector2i, facing: int = 0) -> Dictionary:
+## 尝试在 (cell, layer) 上建造（layer 默认 0；龙门机架 KIND_DECK 在 layer >= 1 上建造）。
+## 返回 {"ok": bool, "reason": String, "id": int}。
+func Build(kind: String, type_id: String, cell: Vector2i, facing: int = 0, layer: int = 0) -> Dictionary:
 	if run_state != PLAYING:
 		return _err("run_not_playing")
-	if not CanBuildAt(cell):
-		return _err("outside_build")
-	if cells.has(cell):
-		return _err("occupied")
+	var target_layer := layer
+	if kind == KIND_DECK:
+		# 放龙门机架时若传入层 0，自动升到层 1（地面已有地板）；但超界层仍拒绝。
+		if target_layer == 0:
+			target_layer = 1
+		if not grid.InField3(cell, target_layer) or not CanBuildAt(cell, target_layer):
+			return _err("outside_build")
+		if deck_cells.has(SimGrid.CellKey(cell, target_layer)):
+			return _err("occupied")
+		if not HasFloorSupport(cell, target_layer - 1):
+			return _err("no_support")
+	else:
+		if not CanBuildAt(cell, target_layer):
+			return _err("outside_build")
+		if not HasFloorSupport(cell, target_layer):
+			return _err("no_support")
+		if _has_cell(cell, target_layer):
+			return _err("occupied")
 	var def := _def_for(kind, type_id)
 	if def.is_empty():
 		return _err("unknown_type")
@@ -358,36 +489,44 @@ func Build(kind: String, type_id: String, cell: Vector2i, facing: int = 0) -> Di
 
 	var new_id := -1
 	match kind:
+		KIND_DECK:
+			var dk := _create_deck(type_id, cell, target_layer, facing)
+			if dk == null:
+				economy.Refund(cost)
+				return _err("create_failed")
+			new_id = dk.id
+			events.DeckChanged.emit(cell, target_layer, true)
+			events.Built.emit(KIND_DECK, dk.id, cell)
 		KIND_GHOST:
-			var g := _create_ghost(type_id, cell, facing)
+			var g := _create_ghost(type_id, cell, facing, true, -1, target_layer)
 			if g == null:
 				economy.Refund(cost)
 				return _err("create_failed")
 			new_id = g.id
 			events.Built.emit(KIND_GHOST, g.id, cell)
 		KIND_MECH:
-			var m := _create_mechanism(type_id, cell, facing)
+			var m := _create_mechanism(type_id, cell, facing, true, -1, target_layer)
 			if m == null:
 				economy.Refund(cost)
 				return _err("create_failed")
 			new_id = m.id
 			events.Built.emit(KIND_MECH, m.id, cell)
 		KIND_CRYSTAL:
-			var c := _create_crystal(type_id, cell, 0.0)
+			var c := _create_crystal(type_id, cell, 0.0, true, -1, target_layer)
 			if c == null:
 				economy.Refund(cost)
 				return _err("create_failed")
 			new_id = c.id
 			events.Built.emit(KIND_CRYSTAL, c.id, cell)
 		KIND_SWAPPER:
-			var s := _create_swapper(type_id, cell, facing)
+			var s := _create_swapper(type_id, cell, facing, true, -1, target_layer)
 			if s == null:
 				economy.Refund(cost)
 				return _err("create_failed")
 			new_id = s.id
 			events.Built.emit(KIND_SWAPPER, s.id, cell)
 		KIND_BELT:
-			var b := _create_belt(type_id, cell, facing)
+			var b := _create_belt(type_id, cell, facing, true, -1, target_layer)
 			if b == null:
 				economy.Refund(cost)
 				return _err("create_failed")
@@ -403,33 +542,72 @@ func Build(kind: String, type_id: String, cell: Vector2i, facing: int = 0) -> Di
 		stats["outlaw_built"] = int(stats.get("outlaw_built", 0)) + 1
 	_recount_outlaws()
 	_refresh_after_change()
-	return {"ok": true, "reason": "", "id": new_id}
+	return {"ok": true, "reason": "", "id": new_id, "layer": target_layer}
 
 
-## 拆除某格上的建筑。按 config.salvage_ratio 返还预算（默认 70%），
-## 剩余部分作为拆解损耗记入 stats["scrapped"]；插槽 / 带面上的鬼晶会落到地上。
-## 有电的鬼晶本身不能拆：先插进机关用掉，或拿起来挪走（force=true 只给参考解 / 调试）。
+## 拆除 (cell, layer) 上的建筑（layer 默认 0）。若该层无实体但存在空龙门机架（layer >= 1），则拆机架。
+## 按 config.salvage_ratio 返还预算（默认 70%），剩余部分记入 stats["scrapped"]；
+## 插槽 / 带面上的鬼晶会落到同层台面上；有电鬼晶拒绝白拆（force=true 只给参考解/调试）。
 ## 返回 {"ok": bool, "reason": String, "refund": int, "cost": int}。
-func RemoveAt(cell: Vector2i, force: bool = false) -> Dictionary:
+func RemoveAt(cell: Vector2i, force: bool = false, layer: int = 0) -> Dictionary:
 	if run_state != PLAYING:
 		return _err("run_not_playing")
-	if not force and cells.has(cell):
-		var e: Dictionary = cells[cell]
-		if String(e.get("kind", "")) == KIND_CRYSTAL:
-			var c: SimCrystal = crystals.get(int(e.get("id", -1)))
-			if c != null and c.charge > 0.0001:
-				return _err("charged_crystal")
-	var result := _remove_entity(cell, config.salvage_ratio)
-	if bool(result.get("ok", false)):
-		_refresh_after_change()
-	return result
+	if _has_cell(cell, layer):
+		if not force:
+			var e := _get_cell(cell, layer)
+			if String(e.get("kind", "")) == KIND_CRYSTAL:
+				var c: SimCrystal = crystals.get(int(e.get("id", -1)))
+				if c != null and c.charge > 0.0001:
+					return _err("charged_crystal")
+		var result := _remove_entity(cell, config.salvage_ratio, layer)
+		if bool(result.get("ok", false)):
+			_refresh_after_change()
+		return result
+	if layer >= 1 and deck_cells.has(SimGrid.CellKey(cell, layer)):
+		return RemoveDeckAt(cell, layer, config.salvage_ratio)
+	return _err("empty")
 
 
-## 拆除并把插槽 / 带面上的鬼晶落到地上。refund_ratio=0 用于「被魅拆掉」。
-func _remove_entity(cell: Vector2i, refund_ratio: float) -> Dictionary:
-	if not cells.has(cell):
+## 拆除 (cell, layer) 上的龙门承重机架。若台面有造物或正上方还有更高层机架，拒绝拆除。
+func RemoveDeckAt(cell: Vector2i, layer: int, refund_ratio: float = -1.0) -> Dictionary:
+	if run_state != PLAYING:
+		return _err("run_not_playing")
+	if layer < 1:
 		return _err("empty")
-	var entry: Dictionary = cells[cell]
+	var k := SimGrid.CellKey(cell, layer)
+	if not deck_cells.has(k):
+		return _err("empty")
+	if _has_cell(cell, layer):
+		return _err("deck_occupied")
+	if deck_cells.has(SimGrid.CellKey(cell, layer + 1)):
+		return _err("deck_supported_above")
+	var did := int(deck_cells[k])
+	var dk: SimDeck = decks.get(did)
+	if dk == null:
+		deck_cells.erase(k)
+		return _err("missing")
+	var ratio := config.salvage_ratio if refund_ratio < 0.0 else refund_ratio
+	var refund_cost := dk.cost
+	deck_cells.erase(k)
+	decks.erase(did)
+	var refund := 0
+	if ratio > 0.0 and refund_cost > 0:
+		refund = maxi(0, int(floor(float(refund_cost) * ratio + 0.0001)))
+		economy.Refund(refund)
+		stats["salvaged"] = int(stats.get("salvaged", 0)) + refund
+		stats["scrapped"] = int(stats.get("scrapped", 0)) + (refund_cost - refund)
+	events.DeckChanged.emit(cell, layer, false)
+	events.Removed.emit(KIND_DECK, did)
+	_recount_outlaws()
+	_refresh_after_change()
+	return {"ok": true, "reason": "", "refund": refund, "cost": refund_cost}
+
+
+## 拆除并把插槽 / 带面上的鬼晶落到同层台面上。refund_ratio=0 用于「被魅拆掉」。
+func _remove_entity(cell: Vector2i, refund_ratio: float, layer: int = 0) -> Dictionary:
+	if not _has_cell(cell, layer):
+		return _err("empty")
+	var entry := _get_cell(cell, layer)
 	var kind := String(entry.get("kind", ""))
 	var id := int(entry.get("id", -1))
 	var refund_cost := 0
@@ -440,7 +618,7 @@ func _remove_entity(cell: Vector2i, refund_ratio: float) -> Dictionary:
 				return _err("missing")
 			refund_cost = g.cost
 			ghosts.erase(id)
-			cells.erase(cell)
+			_erase_cell(cell, layer)
 			events.Removed.emit(KIND_GHOST, id)
 		KIND_MECH:
 			var m: SimMechanism = mechanisms.get(id)
@@ -449,14 +627,15 @@ func _remove_entity(cell: Vector2i, refund_ratio: float) -> Dictionary:
 			refund_cost = m.cost
 			var slotted := m.crystal_id
 			mechanisms.erase(id)
-			cells.erase(cell)
+			_erase_cell(cell, layer)
 			if slotted >= 0:
 				var c: SimCrystal = crystals.get(slotted)
 				if c != null:
 					c.slotted_in = -1
 					c.cell = cell
+					c.layer = layer
 					c.ride_belt = -1
-					cells[cell] = {"kind": KIND_CRYSTAL, "id": c.id}
+					_set_cell(cell, layer, {"kind": KIND_CRYSTAL, "id": c.id})
 			events.Removed.emit(KIND_MECH, id)
 		KIND_CRYSTAL:
 			var c2: SimCrystal = crystals.get(id)
@@ -464,7 +643,7 @@ func _remove_entity(cell: Vector2i, refund_ratio: float) -> Dictionary:
 				return _err("missing")
 			refund_cost = c2.cost
 			crystals.erase(id)
-			cells.erase(cell)
+			_erase_cell(cell, layer)
 			events.Removed.emit(KIND_CRYSTAL, id)
 		KIND_SWAPPER:
 			var s: SimSwapper = swappers.get(id)
@@ -472,7 +651,7 @@ func _remove_entity(cell: Vector2i, refund_ratio: float) -> Dictionary:
 				return _err("missing")
 			refund_cost = s.cost
 			swappers.erase(id)
-			cells.erase(cell)
+			_erase_cell(cell, layer)
 			events.Removed.emit(KIND_SWAPPER, id)
 		KIND_BELT:
 			var b: SimBelt = belts.get(id)
@@ -484,11 +663,11 @@ func _remove_entity(cell: Vector2i, refund_ratio: float) -> Dictionary:
 			for cid in b.items:
 				if crystals.get(int(cid)) == null:
 					continue
-				var spot := _claim_belt_drop(cell, planned)
+				var spot := _claim_belt_drop(cell, planned, layer)
 				if spot.x < 0:
 					return _err("no_room")
 				planned.append(spot)
-			cells.erase(cell)
+			_erase_cell(cell, layer)
 			belts.erase(id)
 			var pi := 0
 			for cid in b.items:
@@ -500,7 +679,8 @@ func _remove_entity(cell: Vector2i, refund_ratio: float) -> Dictionary:
 				bc.ride_belt = -1
 				bc.slotted_in = -1
 				bc.cell = target
-				cells[target] = {"kind": KIND_CRYSTAL, "id": bc.id}
+				bc.layer = layer
+				_set_cell(target, layer, {"kind": KIND_CRYSTAL, "id": bc.id})
 			b.items.clear()
 			events.Removed.emit(KIND_BELT, id)
 		_:
@@ -516,18 +696,21 @@ func _remove_entity(cell: Vector2i, refund_ratio: float) -> Dictionary:
 	return {"ok": true, "reason": "", "refund": refund, "cost": refund_cost}
 
 
-## 把一格上的建筑整体挪到另一格。
+## 把一格上的建筑整体挪到另一格（支持同层或跨层挪位，目标层需有承重台面）。
 ## 插槽里的鬼晶跟着机关走；带面上的鬼晶跟着带子走；相位不变（位置变了，场会立刻重算）。
-func MoveEntity(from_cell: Vector2i, to_cell: Vector2i) -> Dictionary:
+func MoveEntity(from_cell: Vector2i, to_cell: Vector2i, from_layer: int = 0, to_layer: int = -1) -> Dictionary:
 	if run_state != PLAYING:
 		return _err("run_not_playing")
-	if not cells.has(from_cell):
+	var dst_layer := from_layer if to_layer < 0 else to_layer
+	if not _has_cell(from_cell, from_layer):
 		return _err("empty")
-	if not CanBuildAt(to_cell):
+	if not CanBuildAt(to_cell, dst_layer):
 		return _err("outside_build")
-	if cells.has(to_cell):
+	if not HasFloorSupport(to_cell, dst_layer):
+		return _err("no_support")
+	if _has_cell(to_cell, dst_layer):
 		return _err("occupied")
-	var entry: Dictionary = cells[from_cell]
+	var entry := _get_cell(from_cell, from_layer)
 	var kind := String(entry.get("kind", ""))
 	var id := int(entry.get("id", -1))
 
@@ -535,37 +718,44 @@ func MoveEntity(from_cell: Vector2i, to_cell: Vector2i) -> Dictionary:
 		var g: SimGhost = ghosts.get(id)
 		if g == null:
 			return _err("missing")
-		cells.erase(from_cell)
-		cells[to_cell] = {"kind": KIND_GHOST, "id": id}
+		_erase_cell(from_cell, from_layer)
+		_set_cell(to_cell, dst_layer, {"kind": KIND_GHOST, "id": id})
 		g.cell = to_cell
+		g.layer = dst_layer
 		g.base = grid.CellToWorld(to_cell)
 	elif kind == KIND_MECH:
 		var m: SimMechanism = mechanisms.get(id)
 		if m == null:
 			return _err("missing")
-		cells.erase(from_cell)
-		cells[to_cell] = {"kind": KIND_MECH, "id": id}
+		_erase_cell(from_cell, from_layer)
+		_set_cell(to_cell, dst_layer, {"kind": KIND_MECH, "id": id})
 		m.cell = to_cell
+		m.layer = dst_layer
 		m.base = grid.CellToWorld(to_cell)
+		if m.crystal_id >= 0 and crystals.has(m.crystal_id):
+			crystals[m.crystal_id].layer = dst_layer
 	elif kind == KIND_BELT:
 		var b: SimBelt = belts.get(id)
 		if b == null:
 			return _err("missing")
-		cells.erase(from_cell)
-		cells[to_cell] = {"kind": KIND_BELT, "id": id}
+		_erase_cell(from_cell, from_layer)
+		_set_cell(to_cell, dst_layer, {"kind": KIND_BELT, "id": id})
 		b.cell = to_cell
+		b.layer = dst_layer
 		b.base = grid.CellToWorld(to_cell)
 		for cid in b.items:
 			var bc: SimCrystal = crystals.get(int(cid))
 			if bc != null:
 				bc.cell = to_cell
+				bc.layer = dst_layer
 	elif kind == KIND_SWAPPER:
 		var s: SimSwapper = swappers.get(id)
 		if s == null:
 			return _err("missing")
-		cells.erase(from_cell)
-		cells[to_cell] = {"kind": KIND_SWAPPER, "id": id}
+		_erase_cell(from_cell, from_layer)
+		_set_cell(to_cell, dst_layer, {"kind": KIND_SWAPPER, "id": id})
 		s.cell = to_cell
+		s.layer = dst_layer
 		s.base = grid.CellToWorld(to_cell)
 	else:
 		return _err("cannot_move")
@@ -578,12 +768,12 @@ func MoveEntity(from_cell: Vector2i, to_cell: Vector2i) -> Dictionary:
 
 
 ## 原地旋转一格上的建筑朝向（鬼 / 机关 / 传送带 / 装卸臂）。不收费用，暂停中也可执行。
-func RotateEntity(cell: Vector2i, step: int = 1) -> Dictionary:
+func RotateEntity(cell: Vector2i, step: int = 1, layer: int = 0) -> Dictionary:
 	if run_state != PLAYING:
 		return _err("run_not_playing")
-	if not cells.has(cell):
+	if not _has_cell(cell, layer):
 		return _err("empty")
-	var entry: Dictionary = cells[cell]
+	var entry := _get_cell(cell, layer)
 	var kind := String(entry.get("kind", ""))
 	var id := int(entry.get("id", -1))
 	var new_facing := 0
@@ -619,13 +809,13 @@ func RotateEntity(cell: Vector2i, step: int = 1) -> Dictionary:
 	return {"ok": true, "reason": "", "facing": new_facing}
 
 
-## 拿起地上的鬼晶（一次只能拿一块）。传送带最前面那颗也能拿。
-func PickCrystal(cell: Vector2i) -> Dictionary:
+## 拿起地上或带面上的鬼晶（一次只能拿一块）。传送带最前面那颗也能拿。
+func PickCrystal(cell: Vector2i, layer: int = 0) -> Dictionary:
 	if run_state != PLAYING:
 		return _err("run_not_playing")
 	if held_crystal >= 0:
 		return _err("hands_full")
-	var entry := CellEntity(cell)
+	var entry := CellEntity(cell, layer)
 	if entry.is_empty():
 		return _err("no_crystal")
 	var kind := String(entry.get("kind", ""))
@@ -647,29 +837,30 @@ func PickCrystal(cell: Vector2i) -> Dictionary:
 	var c: SimCrystal = crystals.get(int(entry["id"]))
 	if c == null:
 		return _err("missing")
-	cells.erase(cell)
+	_erase_cell(cell, layer)
 	c.cell = Vector2i(-1, -1)
 	held_crystal = c.id
 	events.CrystalHeld.emit(c.id, true)
 	return {"ok": true, "reason": ""}
 
 
-## 把手上的鬼晶放到空地（或传送带上）。
-func DropHeld(cell: Vector2i) -> Dictionary:
+## 把手上的鬼晶放到空地（或传送带上）。上层需要承重机架。
+func DropHeld(cell: Vector2i, layer: int = 0) -> Dictionary:
 	if held_crystal < 0:
 		return _err("empty_hand")
-	if not grid.InField(cell):
+	if not grid.InField3(cell, layer):
 		return _err("outside_build")
 	var c: SimCrystal = crystals.get(held_crystal)
 	if c == null:
 		held_crystal = -1
 		return _err("missing")
-	if cells.has(cell):
-		var entry: Dictionary = cells[cell]
+	if _has_cell(cell, layer):
+		var entry := _get_cell(cell, layer)
 		if String(entry.get("kind", "")) == KIND_BELT:
 			var b: SimBelt = belts.get(int(entry["id"]))
 			if b != null and b.HasRoom():
 				c.cell = cell
+				c.layer = b.layer
 				c.slotted_in = -1
 				c.ride_belt = b.id
 				b.Accept(c.id)
@@ -678,12 +869,15 @@ func DropHeld(cell: Vector2i) -> Dictionary:
 				_refresh_after_change()
 				return {"ok": true, "reason": ""}
 		return _err("occupied")
-	if not CanBuildAt(cell):
+	if not CanBuildAt(cell, layer):
 		return _err("outside_build")
+	if not HasFloorSupport(cell, layer):
+		return _err("no_support")
 	c.cell = cell
+	c.layer = layer
 	c.slotted_in = -1
 	c.ride_belt = -1
-	cells[cell] = {"kind": KIND_CRYSTAL, "id": c.id}
+	_set_cell(cell, layer, {"kind": KIND_CRYSTAL, "id": c.id})
 	held_crystal = -1
 	events.CrystalChanged.emit(c.id, c.charge)
 	_refresh_after_change()
@@ -691,10 +885,10 @@ func DropHeld(cell: Vector2i) -> Dictionary:
 
 
 ## 把手上的鬼晶插进机关的槽。
-func InsertHeld(mech_cell: Vector2i) -> Dictionary:
+func InsertHeld(mech_cell: Vector2i, layer: int = 0) -> Dictionary:
 	if held_crystal < 0:
 		return _err("empty_hand")
-	var entry := CellEntity(mech_cell)
+	var entry := CellEntity(mech_cell, layer)
 	if entry.is_empty() or String(entry.get("kind", "")) != KIND_MECH:
 		return _err("not_mechanism")
 	var m: SimMechanism = mechanisms.get(int(entry["id"]))
@@ -710,6 +904,7 @@ func InsertHeld(mech_cell: Vector2i) -> Dictionary:
 		return _err("empty_crystal")
 	m.crystal_id = c.id
 	c.slotted_in = m.id
+	c.layer = m.layer
 	c.cell = Vector2i(-1, -1)
 	c.ride_belt = -1
 	held_crystal = -1
@@ -721,19 +916,19 @@ func InsertHeld(mech_cell: Vector2i) -> Dictionary:
 
 ## 一键换晶：把手里有电的鬼晶直接换进已有鬼晶的机关槽里，旧晶直接落回手上。
 ## 避免「先取旧晶 → 放地上 → 拿新晶 → 插槽」的四步重复操作。
-func SwapHeld(mech_cell: Vector2i) -> Dictionary:
+func SwapHeld(mech_cell: Vector2i, layer: int = 0) -> Dictionary:
 	if run_state != PLAYING:
 		return _err("run_not_playing")
 	if held_crystal < 0:
 		return _err("empty_hand")
-	var entry := CellEntity(mech_cell)
+	var entry := CellEntity(mech_cell, layer)
 	if entry.is_empty() or String(entry.get("kind", "")) != KIND_MECH:
 		return _err("not_mechanism")
 	var m: SimMechanism = mechanisms.get(int(entry["id"]))
 	if m == null:
 		return _err("missing")
 	if m.crystal_id < 0:
-		return InsertHeld(mech_cell)
+		return InsertHeld(mech_cell, layer)
 	var new_c: SimCrystal = crystals.get(held_crystal)
 	if new_c == null:
 		held_crystal = -1
@@ -744,6 +939,7 @@ func SwapHeld(mech_cell: Vector2i) -> Dictionary:
 	var old_c: SimCrystal = crystals.get(old_id)
 	m.crystal_id = new_c.id
 	new_c.slotted_in = m.id
+	new_c.layer = m.layer
 	new_c.cell = Vector2i(-1, -1)
 	new_c.ride_belt = -1
 	if old_c != null:
@@ -827,12 +1023,12 @@ func IsEndless() -> bool:
 	return waves != null and waves.endless
 
 
-## 探查某格的场强与分区（只读，不修改模拟状态）。
-func ProbeCell(cell: Vector2i) -> Dictionary:
+## 探查某格的场强与分区（只读，不修改模拟状态；layer 用于查看高台状态）。
+func ProbeCell(cell: Vector2i, layer: int = 0) -> Dictionary:
 	if not grid.InField(cell):
 		return {"valid": false}
 	var pos := grid.CellToWorld(cell)
-	var env := field.EnvelopeAt(pos)
+	var env := field.EnvelopeAt(pos, 0.0)
 	var zone := "safe"
 	if env >= config.clear_line:
 		zone = "clear"
@@ -841,19 +1037,24 @@ func ProbeCell(cell: Vector2i) -> Dictionary:
 	return {
 		"valid": true,
 		"cell": cell,
+		"layer": layer,
+		"has_deck": layer >= 1 and deck_cells.has(SimGrid.CellKey(cell, layer)),
+		"supported": HasFloorSupport(cell, layer),
 		"envelope": env,
 		"zone": zone,
 		"outlaw": allow_outlaw and not grid.InBuildArea(cell),
 	}
 
 
-## 放置前预览：只读计算如果把 (kind, type_id, facing) 放在 cell 会发生什么几何/波场交互。
+## 放置前预览：只读计算如果把 (kind, type_id, facing) 放在 (cell, layer) 会发生什么几何/波场交互。
 ## 不修改任何 Sim 状态，供表现层画范围环 / 接触提示 / 干涉预测。
-func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int) -> Dictionary:
+func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int, layer: int = 0) -> Dictionary:
+	var target_layer := maxi(1, layer) if kind == KIND_DECK else layer
 	var out: Dictionary = {
 		"valid": false,
 		"kind": kind,
 		"type_id": type_id,
+		"layer": target_layer,
 		"radius": 0.0,
 		"secondary_radius": 0.0,
 		"targets": [],
@@ -862,7 +1063,7 @@ func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int
 		"interference": "",
 		"summary": "",
 	}
-	if not grid.InField(cell):
+	if not grid.InField3(cell, target_layer):
 		return out
 	var def := _def_for(kind, type_id)
 	if def.is_empty():
@@ -871,16 +1072,31 @@ func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int
 	var base := grid.CellToWorld(cell)
 	var f := posmod(facing, 4)
 	var dir := _facing_vec(f)
-	out["env_before"] = field.EnvelopeAt(base)
+	out["env_before"] = field.EnvelopeAt(base, 0.0)
 
 	match kind:
+		KIND_DECK:
+			var below_e := _get_cell(cell, target_layer - 1)
+			var below_note := ""
+			if not below_e.is_empty():
+				below_note = " · 跨过下层造物"
+			if not CanBuildDeckAt(cell, target_layer):
+				if deck_cells.has(SimGrid.CellKey(cell, target_layer)):
+					out["summary"] = "L%d 已有龙门机架" % target_layer
+				elif not HasFloorSupport(cell, target_layer - 1):
+					out["summary"] = "需先在正下方 L%d 搭建机架承重" % (target_layer - 1)
+				else:
+					out["summary"] = "超出可建造区域"
+			else:
+				out["summary"] = "L%d 承重机架 · 供上层叠放鬼/机关/带%s" % [target_layer, below_note]
+
 		KIND_GHOST:
 			var gkind := String(def.get("kind", SimGhost.KIND_TILT))
 			var pulse: Dictionary = def.get("pulse", {})
 			var amp := float(pulse.get("amplitude", 1.0))
 			var period := maxf(0.05, float(pulse.get("period", 2.0)))
 			var rng := maxf(0.1, float(pulse.get("range", 6.0)))
-			# 考虑周围已有改鬼机关的实时增幅
+			# 考虑周围已有改鬼机关的 3D 实时增幅
 			var amp_m := 1.0
 			var rng_m := 1.0
 			var p_over := 0.0
@@ -888,7 +1104,7 @@ func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int
 				var m: SimMechanism = mechanisms[mid]
 				if not m.pushing or not m.ModifiesGhosts():
 					continue
-				if m.base.distance_to(base) <= m.effect_radius + 0.001:
+				if _dist3(m.base, m.layer, base, target_layer) <= m.effect_radius + 0.001:
 					if m.effect == "amp":
 						amp_m += m.amplitude_mult - 1.0
 					elif m.effect == "reach":
@@ -896,28 +1112,27 @@ func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int
 					elif m.effect == "tune" and m.target_period > 0.0:
 						p_over = m.target_period
 			amp *= minf(amp_m, config.effect_amp_cap)
-			rng *= minf(rng_m, config.effect_range_cap)
+			rng *= minf(rng_m, config.effect_range_cap) * (1.0 + float(target_layer) * config.elevation_range_bonus)
 			if p_over > 0.0:
 				period = p_over
 			out["radius"] = rng
-			# 模拟这只鬼立正后，本格及附近中点的合成场强
+			# 模拟这只鬼立正后，地面层（魅行进面）的 3D 合成场强
 			var sim_field := field.Clone()
 			var ph := fmod(time, period) / period * TAU
-			sim_field.AddSource(base, period, ph, amp, rng)
-			var env_self := sim_field.EnvelopeAt(base)
+			sim_field.AddSource(base, period, ph, amp, rng, grid.LayerY(target_layer))
+			var env_self := sim_field.EnvelopeAt(base, 0.0)
 			var best_after := env_self
-			var best_before := field.EnvelopeAt(base)
+			var best_before := field.EnvelopeAt(base, 0.0)
 			var worst_drop := 0.0
 			var drop_before := 0.0
 			var drop_after := 0.0
-			# 采样周围 8 个点 + 与现有立正鬼的中点，捕捉相干叠加或反相抵消
 			for gid in ghosts:
 				var og: SimGhost = ghosts[gid]
 				if not og.standing and og.relay_active <= 0.0:
 					continue
 				var mid_p := (base + og.base) * 0.5
-				var b0 := field.EnvelopeAt(mid_p)
-				var a0 := sim_field.EnvelopeAt(mid_p)
+				var b0 := field.EnvelopeAt(mid_p, 0.0)
+				var a0 := sim_field.EnvelopeAt(mid_p, 0.0)
 				if a0 > best_after:
 					best_after = a0
 					best_before = b0
@@ -941,44 +1156,69 @@ func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int
 				out["summary"] = "伤害区（%.2f → %.2f）" % [best_before, best_after]
 			else:
 				out["summary"] = "射程 %.1f · 周期 %.1fs" % [rng, period]
-			# 锤鬼 / 撑鬼 / 接力鬼的邻格目标提示
+			if target_layer > 0:
+				var bonus_pct := int(round(float(target_layer) * config.elevation_range_bonus * 100.0))
+				out["summary"] = ("L%d 高层(+%d%%射程) · " % [target_layer, bonus_pct]) + String(out["summary"])
+			# 锤鬼 / 撑鬼 / 接力鬼的目标提示（锤鬼支持高打低砸击！）
 			var targets: Array = []
 			if gkind == SimGhost.KIND_TOPPLE:
 				var strike_cell := cell + _dir_delta(f)
-				var target_e: Dictionary = cells.get(strike_cell, {})
+				var target_e := _get_cell(strike_cell, target_layer)
+				var strike_layer := target_layer
+				var drop_strike := false
+				if String(target_e.get("kind", "")) != KIND_GHOST and target_layer > 0:
+					var lower_e := _get_cell(strike_cell, target_layer - 1)
+					if String(lower_e.get("kind", "")) == KIND_GHOST:
+						target_e = lower_e
+						strike_layer = target_layer - 1
+						drop_strike = true
 				var label := "砸击格"
 				var good := true
 				if String(target_e.get("kind", "")) == KIND_GHOST:
 					var tg: SimGhost = ghosts.get(int(target_e.get("id", -1)))
 					if tg != null:
 						var helps := tg.LeanDir() == -dir
+						var drop_tag := ("高砸L%d(×%.2f) " % [strike_layer, config.vertical_strike_bonus]) if drop_strike else ""
 						if tg.IsOscillate():
-							label = "砸响「%s」" % String(tg.def.get("name", "摆锤"))
+							label = "%s砸响「%s」" % [drop_tag, String(tg.def.get("name", "摆锤"))]
 						elif helps:
-							label = "砸脚助立「%s」" % String(tg.def.get("name", "鬼"))
+							label = "%s砸脚助立「%s」" % [drop_tag, String(tg.def.get("name", "鬼"))]
 						else:
-							label = "推倒「%s」" % String(tg.def.get("name", "鬼"))
+							label = "%s推倒「%s」" % [drop_tag, String(tg.def.get("name", "鬼"))]
 							good = false
-				targets.append({"cell": strike_cell, "role": "strike", "good": good, "label": label})
+				targets.append({"cell": strike_cell, "layer": strike_layer, "role": "strike", "good": good, "label": label})
 				out["summary"] = label + " · " + String(out["summary"])
 			elif gkind == SimGhost.KIND_BRACE:
 				var braced := 0
 				for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 					var nc: Vector2i = cell + d
-					var ne: Dictionary = cells.get(nc, {})
+					var ne := _get_cell(nc, target_layer)
 					if String(ne.get("kind", "")) == KIND_GHOST:
 						var ng: SimGhost = ghosts.get(int(ne.get("id", -1)))
 						if ng != null and not ng.IsRelay() and ng.LeanDir() == Vector2(-float(d.x), -float(d.y)):
 							braced += 1
-							targets.append({"cell": nc, "role": "support", "good": true, "label": "撑住「%s」" % String(ng.def.get("name", "鬼"))})
+							targets.append({"cell": nc, "layer": target_layer, "role": "support", "good": true, "label": "撑住「%s」" % String(ng.def.get("name", "鬼"))})
 				if braced > 0:
-					out["summary"] = "立正可撑住 %d 只邻鬼" % braced
+					out["summary"] = "立正可撑住 %d 只同层邻鬼" % braced
 			out["targets"] = targets
 
 		KIND_MECH:
 			var eff := String(def.get("effect", "push"))
 			var targets2: Array = []
-			if eff == "push" or eff == "crank":
+			if eff == "lift":
+				var upper_layer := target_layer + 1
+				var upper_e := _get_cell(cell, upper_layer) if grid.InLayer(upper_layer) else {}
+				if String(upper_e.get("kind", "")) == KIND_GHOST:
+					var ug: SimGhost = ghosts.get(int(upper_e.get("id", -1)))
+					if ug != null and not ug.IsRelay():
+						var gname := String(ug.def.get("name", "鬼"))
+						targets2.append({"cell": cell, "layer": upper_layer, "role": "lift", "good": true, "label": "垂直顶升「%s」" % gname})
+						out["summary"] = "穿架顶升正上方 L%d「%s」✓" % [upper_layer, gname]
+					else:
+						out["summary"] = "正上方 L%d 鬼不吃顶力" % upper_layer
+				else:
+					out["summary"] = "垂直向上顶升正上方 L%d 格的鬼（需搭机架）" % upper_layer
+			elif eff == "push" or eff == "crank":
 				var reach := float(def.get("reach", 0.62))
 				var min_r := float(def.get("min_reach", 0.0))
 				var hr := float(def.get("head_radius", 0.22))
@@ -991,36 +1231,36 @@ func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int
 				var seg_b := base + dir * maxf(min_r + 0.05, reach)
 				for gid in ghosts:
 					var g2: SimGhost = ghosts[gid]
-					if g2.IsRelay():
+					if g2.IsRelay() or g2.layer != target_layer:
 						continue
 					var d_foot := head.distance_to(g2.FootWorld()) if eff == "push" else _seg_dist(g2.FootWorld(), seg_a, seg_b)
 					var d_body := head.distance_to(g2.BodyWorld()) if eff == "push" else _seg_dist(g2.BodyWorld(), seg_a, seg_b)
 					if d_foot <= g2.foot_radius + hr:
 						var gname := String(g2.def.get("name", "鬼"))
 						foot_hits.append(gname)
-						targets2.append({"cell": g2.cell, "role": "foot", "good": true, "label": "顶脚「%s」" % gname})
+						targets2.append({"cell": g2.cell, "layer": g2.layer, "role": "foot", "good": true, "label": "顶脚「%s」" % gname})
 					elif d_body <= g2.body_radius + hr:
 						var gname2 := String(g2.def.get("name", "鬼"))
 						body_hits.append(gname2)
 						# 对锤鬼来说推身正是正确用法！
 						var is_hammer := g2.IsTopple()
-						targets2.append({"cell": g2.cell, "role": "body", "good": is_hammer, "label": ("推倒发锤「%s」" if is_hammer else "推身会倒「%s」") % gname2})
+						targets2.append({"cell": g2.cell, "layer": g2.layer, "role": "body", "good": is_hammer, "label": ("推倒发锤「%s」" if is_hammer else "推身会倒「%s」") % gname2})
 				if not foot_hits.is_empty():
 					out["summary"] = "顶住脚 ✓：" + "、".join(foot_hits)
 				elif not body_hits.is_empty():
 					out["summary"] = String(targets2[0]["label"])
 				else:
-					out["summary"] = "未顶到任何鬼（按 R 旋转朝向）"
+					out["summary"] = "未顶到同层鬼（按 R 旋转朝向）"
 			else:
 				var er := float(def.get("effect_radius", 4.5))
 				out["radius"] = er
 				var affected := 0
 				for gid in ghosts:
 					var g3: SimGhost = ghosts[gid]
-					if base.distance_to(g3.base) <= er + 0.001:
+					if _dist3(base, target_layer, g3.base, g3.layer) <= er + 0.001:
 						affected += 1
-						targets2.append({"cell": g3.cell, "role": eff, "good": true, "label": String(g3.def.get("name", "鬼"))})
-				out["summary"] = "覆盖 %d 只鬼（半径 %.1f）" % [affected, er]
+						targets2.append({"cell": g3.cell, "layer": g3.layer, "role": eff, "good": true, "label": String(g3.def.get("name", "鬼"))})
+				out["summary"] = "立体覆盖 %d 只鬼（3D 半径 %.1f）" % [affected, er]
 			out["targets"] = targets2
 
 		KIND_SWAPPER:
@@ -1032,30 +1272,46 @@ func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int
 			var targets3: Array = []
 			for mid in mechanisms:
 				var m2: SimMechanism = mechanisms[mid]
-				if base.distance_to(m2.base) <= sr + 0.001:
+				if absi(m2.layer - target_layer) <= 1 and _dist3(base, target_layer, m2.base, m2.layer) <= sr + 0.001:
 					mechs_in += 1
-					targets3.append({"cell": m2.cell, "role": "service", "good": true, "label": String(m2.def.get("name", "机关"))})
+					targets3.append({"cell": m2.cell, "layer": m2.layer, "role": "service", "good": true, "label": String(m2.def.get("name", "机关"))})
 			out["targets"] = targets3
 			if String(def.get("source", "ground")) == "belt":
-				out["summary"] = "照看 %d 台机关 · 正前吃料 / 背后吐空（R 旋转）" % mechs_in
+				out["summary"] = "跨层照看 %d 台机关 · 正前吃料 / 背后吐空（R 旋转）" % mechs_in
 			else:
-				out["summary"] = "照看 %d 台机关（半径 %.1f）" % [mechs_in, sr]
+				out["summary"] = "跨层照看 %d 台机关（半径 %.1f）" % [mechs_in, sr]
 
 		KIND_BELT:
-			var next_c := cell + _dir_delta(f)
-			var ne2: Dictionary = cells.get(next_c, {})
-			if String(ne2.get("kind", "")) == KIND_MECH:
-				out["summary"] = "直插前方机关 · %.1f 格/秒（按住拖可连铺）" % float(def.get("speed", 1.0))
-			elif String(ne2.get("kind", "")) == KIND_BELT:
-				out["summary"] = "接续前方传送带 · %.1f 格/秒（按住拖可连铺）" % float(def.get("speed", 1.0))
+			var vstep := int(def.get("vertical", 0))
+			if vstep != 0:
+				var up_l := target_layer + vstep
+				if grid.InLayer(up_l):
+					var ue := _get_cell(cell, up_l)
+					if String(ue.get("kind", "")) == KIND_MECH:
+						out["summary"] = "垂直升料直插 L%d 机关 · %.1f 格/秒" % [up_l, float(def.get("speed", 1.0))]
+					elif String(ue.get("kind", "")) == KIND_BELT:
+						out["summary"] = "垂直升料接续 L%d 轨道 · %.1f 格/秒" % [up_l, float(def.get("speed", 1.0))]
+					else:
+						out["summary"] = "垂直升降梯：将鬼晶升至 L%d（%.1f 格/秒）" % [up_l, float(def.get("speed", 1.0))]
+				else:
+					out["summary"] = "已达顶层，无法继续上升"
 			else:
-				out["summary"] = "单向输送 %.1f 格/秒（按住拖可连铺 · R 旋转）" % float(def.get("speed", 1.0))
+				var next_c := cell + _dir_delta(f)
+				var ne2 := _get_cell(next_c, target_layer)
+				if String(ne2.get("kind", "")) == KIND_MECH:
+					out["summary"] = "直插前方机关 · %.1f 格/秒（按住拖可连铺）" % float(def.get("speed", 1.0))
+				elif String(ne2.get("kind", "")) == KIND_BELT:
+					out["summary"] = "接续前方传送带 · %.1f 格/秒（按住拖可连铺）" % float(def.get("speed", 1.0))
+				elif target_layer > 0 and grid.InField(next_c) and not HasFloorSupport(next_c, target_layer):
+					out["summary"] = "边缘重力下坠：鬼晶将直落低层（%.1f 格/秒）" % float(def.get("speed", 1.0))
+				else:
+					out["summary"] = "单向输送 %.1f 格/秒（按住拖可连铺 · R 旋转）" % float(def.get("speed", 1.0))
 
 		KIND_CRYSTAL:
 			var nearest_g := false
 			for gid in ghosts:
 				var g4: SimGhost = ghosts[gid]
-				if base.distance_to(g4.base) <= g4.EffRange():
+				if _dist3(base, target_layer, g4.base, g4.layer) <= g4.EffRange():
 					nearest_g = true
 					break
 			out["summary"] = "在鬼的脉冲充能范围内 ✓" if nearest_g else "不在任何鬼的脉冲范围内"
@@ -1082,9 +1338,9 @@ static func _seg_dist(point: Vector2, a: Vector2, b: Vector2) -> float:
 	return point.distance_to(a + ab * t)
 
 
-## 把机关槽里的鬼晶取出来：优先放手上，手占着就放到相邻空格。
-func EjectCrystal(mech_cell: Vector2i) -> Dictionary:
-	var entry := CellEntity(mech_cell)
+## 把机关槽里的鬼晶取出来：优先放手上，手占着就放到同层相邻空格。
+func EjectCrystal(mech_cell: Vector2i, layer: int = 0) -> Dictionary:
+	var entry := CellEntity(mech_cell, layer)
 	if entry.is_empty() or String(entry.get("kind", "")) != KIND_MECH:
 		return _err("not_mechanism")
 	var m: SimMechanism = mechanisms.get(int(entry["id"]))
@@ -1104,15 +1360,16 @@ func EjectCrystal(mech_cell: Vector2i) -> Dictionary:
 		events.CrystalHeld.emit(c.id, true)
 		_refresh_after_change()
 		return {"ok": true, "reason": "to_hand"}
-	var spot := _adjacent_free_cell(mech_cell)
+	var spot := _adjacent_free_cell(mech_cell, m.layer)
 	if spot.x < 0:
 		# 没地方放，塞回槽里，保持状态自洽
 		m.crystal_id = c.id
 		c.slotted_in = m.id
 		return _err("no_space")
 	c.cell = spot
+	c.layer = m.layer
 	c.ride_belt = -1
-	cells[spot] = {"kind": KIND_CRYSTAL, "id": c.id}
+	_set_cell(spot, m.layer, {"kind": KIND_CRYSTAL, "id": c.id})
 	events.CrystalEjected.emit(m.id, c.id)
 	_refresh_after_change()
 	return {"ok": true, "reason": "to_ground"}
@@ -1147,7 +1404,7 @@ func ExpandTerritory(rings: int = 1) -> Dictionary:
 # 快照 / 回溯
 # ---------------------------------------------------------------------------
 
-## 完整快照（用于失败回溯与存档）。
+## 完整快照（用于失败回溯与存档，含 3D 楼层与龙门机架）。
 func Snapshot() -> Dictionary:
 	var ghost_list: Array = []
 	for id in ghosts:
@@ -1164,13 +1421,17 @@ func Snapshot() -> Dictionary:
 	var belt_list: Array = []
 	for id in belts:
 		belt_list.append(belts[id].Export())
+	var deck_list: Array = []
+	for id in decks:
+		deck_list.append(decks[id].Export())
 	return {
-		"version": 2,
+		"version": 3,
 		"ghosts": ghost_list,
 		"mechanisms": mech_list,
 		"crystals": crystal_list,
 		"swappers": swapper_list,
 		"belts": belt_list,
+		"decks": deck_list,
 		"economy": economy.Export(),
 		"breaches": breaches,
 		"next_wave": waves.next_index,
@@ -1184,7 +1445,7 @@ func Snapshot() -> Dictionary:
 	}
 
 
-## 失败后回到「上一波刚打完」的瞬间：布局、预算、鬼能全部回滚，解锁保留。
+## 失败后回到「上一波刚打完」的瞬间：布局、楼层机架、预算、鬼能全部回滚，解锁保留。
 func RestoreSnapshot() -> void:
 	if _snapshot.is_empty():
 		return
@@ -1205,28 +1466,34 @@ func RestoreSnapshot() -> void:
 	if br.size() == 4:
 		grid.build_rect = Rect2i(int(br[0]), int(br[1]), int(br[2]), int(br[3]))
 
+	for data in snap.get("decks", []):
+		var dk := _create_deck(String(data.get("type", "gantry")), Vector2i.ZERO, maxi(1, int(data.get("layer", 1))), 0, false, int(data.get("id", -1)))
+		if dk != null:
+			dk.Import(data)
+			dk.base = grid.CellToWorld(dk.cell)
+			deck_cells[SimGrid.CellKey(dk.cell, dk.layer)] = dk.id
 	for data in snap.get("ghosts", []):
-		var g := _create_ghost(String(data.get("type", "")), Vector2i.ZERO, 0, false, int(data.get("id", -1)))
+		var g := _create_ghost(String(data.get("type", "")), Vector2i.ZERO, 0, false, int(data.get("id", -1)), int(data.get("layer", 0)))
 		if g != null:
 			g.Import(data)
 			g.base = grid.CellToWorld(g.cell)
 	for data in snap.get("mechanisms", []):
-		var m := _create_mechanism(String(data.get("type", "")), Vector2i.ZERO, 0, false, int(data.get("id", -1)))
+		var m := _create_mechanism(String(data.get("type", "")), Vector2i.ZERO, 0, false, int(data.get("id", -1)), int(data.get("layer", 0)))
 		if m != null:
 			m.Import(data)
 			m.base = grid.CellToWorld(m.cell)
 	for data in snap.get("belts", []):
-		var b := _create_belt(String(data.get("type", "")), Vector2i.ZERO, 0, false, int(data.get("id", -1)))
+		var b := _create_belt(String(data.get("type", "")), Vector2i.ZERO, 0, false, int(data.get("id", -1)), int(data.get("layer", 0)))
 		if b != null:
 			b.Import(data)
 			b.base = grid.CellToWorld(b.cell)
 	for data in snap.get("swappers", []):
-		var s := _create_swapper(String(data.get("type", "")), Vector2i.ZERO, int(data.get("facing", 0)), false, int(data.get("id", -1)))
+		var s := _create_swapper(String(data.get("type", "")), Vector2i.ZERO, int(data.get("facing", 0)), false, int(data.get("id", -1)), int(data.get("layer", 0)))
 		if s != null:
 			s.Import(data)
 			s.base = grid.CellToWorld(s.cell)
 	for data in snap.get("crystals", []):
-		var c := _create_crystal(String(data.get("type", "")), Vector2i.ZERO, 0.0, false, int(data.get("id", -1)))
+		var c := _create_crystal(String(data.get("type", "")), Vector2i.ZERO, 0.0, false, int(data.get("id", -1)), int(data.get("layer", 0)))
 		if c != null:
 			c.Import(data)
 			if c.slotted_in >= 0:
@@ -1235,30 +1502,33 @@ func RestoreSnapshot() -> void:
 				var b2: SimBelt = belts.get(c.ride_belt)
 				if b2 != null:
 					c.cell = b2.cell
+					c.layer = b2.layer
 					if not b2.items.has(c.id):
 						b2.items.append(c.id)
 				else:
 					c.ride_belt = -1
 			elif c.cell.x >= 0:
-				cells[c.cell] = {"kind": KIND_CRYSTAL, "id": c.id}
-	# 重建占用表里机关/鬼/搬运手/传送带的格子（Import 不负责写 cells）
+				_set_cell(c.cell, c.layer, {"kind": KIND_CRYSTAL, "id": c.id})
+	# 重建 3D 占用表与层 0 镜像（Import 不负责写 cells_3d）
 	for id in ghosts:
 		var g2: SimGhost = ghosts[id]
-		cells[g2.cell] = {"kind": KIND_GHOST, "id": id}
+		_set_cell(g2.cell, g2.layer, {"kind": KIND_GHOST, "id": id})
 	for id in mechanisms:
 		var m2: SimMechanism = mechanisms[id]
-		cells[m2.cell] = {"kind": KIND_MECH, "id": id}
+		_set_cell(m2.cell, m2.layer, {"kind": KIND_MECH, "id": id})
 	for id in swappers:
 		var s2: SimSwapper = swappers[id]
-		cells[s2.cell] = {"kind": KIND_SWAPPER, "id": id}
+		_set_cell(s2.cell, s2.layer, {"kind": KIND_SWAPPER, "id": id})
 	for id in belts:
 		var b3: SimBelt = belts[id]
-		cells[b3.cell] = {"kind": KIND_BELT, "id": id}
+		_set_cell(b3.cell, b3.layer, {"kind": KIND_BELT, "id": id})
 	# 插槽引用修复
 	for id in mechanisms:
 		var m3: SimMechanism = mechanisms[id]
 		if m3.crystal_id >= 0 and not crystals.has(m3.crystal_id):
 			m3.crystal_id = -1
+		elif m3.crystal_id >= 0:
+			crystals[m3.crystal_id].layer = m3.layer
 
 	enemies.clear()
 	run_state = PLAYING
@@ -1302,10 +1572,29 @@ func _def_for(kind: String, type_id: String) -> Dictionary:
 			if not _belt_defs.has(type_id):
 				_belt_defs[type_id] = GameData.Belt(type_id)
 			return _belt_defs[type_id]
+		KIND_DECK:
+			if not _deck_defs.has(type_id):
+				_deck_defs[type_id] = GameData.Deck(type_id)
+			return _deck_defs[type_id]
 	return {}
 
 
-func _create_ghost(type_id: String, cell: Vector2i, facing: int, register: bool = true, forced_id: int = -1) -> SimGhost:
+func _create_deck(type_id: String, cell: Vector2i, layer: int, facing: int = 0, register: bool = true, forced_id: int = -1) -> SimDeck:
+	var d := _def_for(KIND_DECK, type_id)
+	if d.is_empty():
+		return null
+	var id := forced_id if forced_id >= 0 else _next_id
+	if forced_id < 0:
+		_next_id += 1
+	var dk := SimDeck.new()
+	dk.Configure(id, type_id, d, cell, maxi(1, layer), facing, grid.CellToWorld(cell))
+	decks[id] = dk
+	if register:
+		deck_cells[SimGrid.CellKey(cell, dk.layer)] = id
+	return dk
+
+
+func _create_ghost(type_id: String, cell: Vector2i, facing: int, register: bool = true, forced_id: int = -1, layer: int = 0) -> SimGhost:
 	var d := _def_for(KIND_GHOST, type_id)
 	if d.is_empty():
 		return null
@@ -1313,14 +1602,15 @@ func _create_ghost(type_id: String, cell: Vector2i, facing: int, register: bool 
 	if forced_id < 0:
 		_next_id += 1
 	var g := SimGhost.new()
-	g.Configure(id, type_id, d, cell, posmod(facing, 4), grid.CellToWorld(cell))
+	g.Configure(id, type_id, d, cell, posmod(facing, 4), grid.CellToWorld(cell), layer)
+	g.elevation_range_bonus = config.elevation_range_bonus
 	ghosts[id] = g
 	if register:
-		cells[cell] = {"kind": KIND_GHOST, "id": id}
+		_set_cell(cell, layer, {"kind": KIND_GHOST, "id": id})
 	return g
 
 
-func _create_mechanism(type_id: String, cell: Vector2i, facing: int, register: bool = true, forced_id: int = -1) -> SimMechanism:
+func _create_mechanism(type_id: String, cell: Vector2i, facing: int, register: bool = true, forced_id: int = -1, layer: int = 0) -> SimMechanism:
 	var d := _def_for(KIND_MECH, type_id)
 	if d.is_empty():
 		return null
@@ -1328,14 +1618,14 @@ func _create_mechanism(type_id: String, cell: Vector2i, facing: int, register: b
 	if forced_id < 0:
 		_next_id += 1
 	var m := SimMechanism.new()
-	m.Configure(id, type_id, d, cell, posmod(facing, 4), grid.CellToWorld(cell))
+	m.Configure(id, type_id, d, cell, posmod(facing, 4), grid.CellToWorld(cell), layer)
 	mechanisms[id] = m
 	if register:
-		cells[cell] = {"kind": KIND_MECH, "id": id}
+		_set_cell(cell, layer, {"kind": KIND_MECH, "id": id})
 	return m
 
 
-func _create_crystal(type_id: String, cell: Vector2i, charge: float, register: bool = true, forced_id: int = -1) -> SimCrystal:
+func _create_crystal(type_id: String, cell: Vector2i, charge: float, register: bool = true, forced_id: int = -1, layer: int = 0) -> SimCrystal:
 	var d := _def_for(KIND_CRYSTAL, type_id)
 	if d.is_empty():
 		return null
@@ -1343,14 +1633,14 @@ func _create_crystal(type_id: String, cell: Vector2i, charge: float, register: b
 	if forced_id < 0:
 		_next_id += 1
 	var c := SimCrystal.new()
-	c.Configure(id, type_id, d, cell, charge)
+	c.Configure(id, type_id, d, cell, charge, layer)
 	crystals[id] = c
 	if register and cell.x >= 0 and cell.y >= 0:
-		cells[cell] = {"kind": KIND_CRYSTAL, "id": id}
+		_set_cell(cell, layer, {"kind": KIND_CRYSTAL, "id": id})
 	return c
 
 
-func _create_swapper(type_id: String, cell: Vector2i, facing: int = 0, register: bool = true, forced_id: int = -1) -> SimSwapper:
+func _create_swapper(type_id: String, cell: Vector2i, facing: int = 0, register: bool = true, forced_id: int = -1, layer: int = 0) -> SimSwapper:
 	var d := _def_for(KIND_SWAPPER, type_id)
 	if d.is_empty():
 		return null
@@ -1358,14 +1648,14 @@ func _create_swapper(type_id: String, cell: Vector2i, facing: int = 0, register:
 	if forced_id < 0:
 		_next_id += 1
 	var s := SimSwapper.new()
-	s.Configure(id, type_id, d, cell, posmod(facing, 4), grid.CellToWorld(cell))
+	s.Configure(id, type_id, d, cell, posmod(facing, 4), grid.CellToWorld(cell), layer)
 	swappers[id] = s
 	if register:
-		cells[cell] = {"kind": KIND_SWAPPER, "id": id}
+		_set_cell(cell, layer, {"kind": KIND_SWAPPER, "id": id})
 	return s
 
 
-func _create_belt(type_id: String, cell: Vector2i, facing: int, register: bool = true, forced_id: int = -1) -> SimBelt:
+func _create_belt(type_id: String, cell: Vector2i, facing: int, register: bool = true, forced_id: int = -1, layer: int = 0) -> SimBelt:
 	var d := _def_for(KIND_BELT, type_id)
 	if d.is_empty():
 		return null
@@ -1373,10 +1663,10 @@ func _create_belt(type_id: String, cell: Vector2i, facing: int, register: bool =
 	if forced_id < 0:
 		_next_id += 1
 	var b := SimBelt.new()
-	b.Configure(id, type_id, d, cell, posmod(facing, 4), grid.CellToWorld(cell))
+	b.Configure(id, type_id, d, cell, posmod(facing, 4), grid.CellToWorld(cell), layer)
 	belts[id] = b
 	if register:
-		cells[cell] = {"kind": KIND_BELT, "id": id}
+		_set_cell(cell, layer, {"kind": KIND_BELT, "id": id})
 	return b
 
 
@@ -1386,21 +1676,25 @@ func _place_initial(entry: Dictionary) -> void:
 	var cdata: Array = entry.get("cell", [0, 0])
 	var cell := Vector2i(int(cdata[0]), int(cdata[1]))
 	var facing := int(entry.get("facing", 0))
+	var layer := maxi(0, int(entry.get("layer", 0)))
 	match kind:
+		KIND_DECK:
+			if _create_deck(type_id, cell, maxi(1, layer), facing) == null:
+				push_error("Sim: 初始机架创建失败 " + str(entry))
 		KIND_GHOST:
-			if _create_ghost(type_id, cell, facing) == null:
+			if _create_ghost(type_id, cell, facing, true, -1, layer) == null:
 				push_error("Sim: 初始鬼创建失败 " + str(entry))
 		KIND_MECH:
-			if _create_mechanism(type_id, cell, facing) == null:
+			if _create_mechanism(type_id, cell, facing, true, -1, layer) == null:
 				push_error("Sim: 初始机关创建失败 " + str(entry))
 		KIND_CRYSTAL:
-			if _create_crystal(type_id, cell, float(entry.get("charge", 0.0))) == null:
+			if _create_crystal(type_id, cell, float(entry.get("charge", 0.0)), true, -1, layer) == null:
 				push_error("Sim: 初始鬼晶创建失败 " + str(entry))
 		KIND_SWAPPER:
-			if _create_swapper(type_id, cell, facing) == null:
+			if _create_swapper(type_id, cell, facing, true, -1, layer) == null:
 				push_error("Sim: 初始搬运装置创建失败 " + str(entry))
 		KIND_BELT:
-			if _create_belt(type_id, cell, facing) == null:
+			if _create_belt(type_id, cell, facing, true, -1, layer) == null:
 				push_error("Sim: 初始传送带创建失败 " + str(entry))
 
 
@@ -1410,23 +1704,26 @@ func _clear_entities() -> void:
 	crystals.clear()
 	swappers.clear()
 	belts.clear()
+	decks.clear()
 	enemies.clear()
 	cells.clear()
+	cells_3d.clear()
+	deck_cells.clear()
 
 
-func _adjacent_free_cell(cell: Vector2i) -> Vector2i:
+func _adjacent_free_cell(cell: Vector2i, layer: int = 0) -> Vector2i:
 	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 	for d in dirs:
 		var c: Vector2i = cell + d
-		if CanBuildAt(c) and not cells.has(c):
+		if CanBuildAt(c, layer) and HasFloorSupport(c, layer) and not _has_cell(c, layer):
 			return c
 	return Vector2i(-1, -1)
 
 
-## 拆传送带时给带面晶找一个落点：先带子原格，再向外一圈圈找空地。
+## 拆传送带时给带面晶找一个同层落点：先带子原格，再向外一圈圈找有承重面的空地。
 ## planned 里已经有别的晶要占的格，不能重复；找不到返回 (-1,-1)，整次拆除会被拒绝。
-func _claim_belt_drop(belt_cell: Vector2i, planned: Array) -> Vector2i:
-	if not planned.has(belt_cell):
+func _claim_belt_drop(belt_cell: Vector2i, planned: Array, layer: int = 0) -> Vector2i:
+	if not planned.has(belt_cell) and HasFloorSupport(belt_cell, layer):
 		return belt_cell
 	for radius in range(1, 7):
 		for dy in range(-radius, radius + 1):
@@ -1434,14 +1731,14 @@ func _claim_belt_drop(belt_cell: Vector2i, planned: Array) -> Vector2i:
 				if maxi(absi(dx), absi(dy)) != radius:
 					continue
 				var c := belt_cell + Vector2i(dx, dy)
-				if not grid.InField(c) or cells.has(c) or planned.has(c):
+				if not grid.InField3(c, layer) or not HasFloorSupport(c, layer) or _has_cell(c, layer) or planned.has(c):
 					continue
 				return c
 	return Vector2i(-1, -1)
 
 
-## 找出 radius 内最近的空格（给装卸臂把晶放到地上用）。
-func _free_ground_near(pos: Vector2, radius: float) -> Vector2i:
+## 找出 radius 内最近的空格（给装卸臂把晶放到同层或相邻层台面上用）。
+func _free_ground_near(pos: Vector2, radius: float, layer: int = 0) -> Vector2i:
 	var center := grid.WorldToCell(pos)
 	var r := int(ceil(radius))
 	var best := Vector2i(-1, -1)
@@ -1449,7 +1746,7 @@ func _free_ground_near(pos: Vector2, radius: float) -> Vector2i:
 	for dy in range(-r, r + 1):
 		for dx in range(-r, r + 1):
 			var cell := center + Vector2i(dx, dy)
-			if not grid.InField(cell) or cells.has(cell):
+			if not grid.InField3(cell, layer) or not HasFloorSupport(cell, layer) or _has_cell(cell, layer):
 				continue
 			var d := pos.distance_to(grid.CellToWorld(cell))
 			if d <= radius and d < best_d:
@@ -1458,32 +1755,45 @@ func _free_ground_near(pos: Vector2, radius: float) -> Vector2i:
 	return best
 
 
-## 把鬼晶放到某格地上。
-func _drop_crystal_at(c: SimCrystal, cell: Vector2i) -> bool:
-	if not grid.InField(cell) or cells.has(cell):
+## 把鬼晶放到 (cell, layer) 的台面上。
+func _drop_crystal_at(c: SimCrystal, cell: Vector2i, layer: int = 0) -> bool:
+	if not grid.InField3(cell, layer) or not HasFloorSupport(cell, layer) or _has_cell(cell, layer):
 		return false
 	c.cell = cell
+	c.layer = layer
 	c.slotted_in = -1
 	c.ride_belt = -1
-	cells[cell] = {"kind": KIND_CRYSTAL, "id": c.id}
+	_set_cell(cell, layer, {"kind": KIND_CRYSTAL, "id": c.id})
 	return true
 
 
-## 记账：哪些格子上的造物属于「越界」。
+## 记账：哪些平面列上存在领地外的越界造物（多层同一列按独立造物计入压力，魅寻路按列去重）。
 func _recount_outlaws() -> void:
 	outlaw_cells.clear()
+	outlaw_count = 0
 	if allow_outlaw and not debug_build_anywhere:
-		for cell in cells:
+		var seen: Dictionary = {}
+		for k in cells_3d:
+			var cell := Vector2i(k.x, k.y)
 			if grid.InBuildArea(cell):
 				continue
-			var kind := String(cells[cell].get("kind", ""))
+			var kind := String(cells_3d[k].get("kind", ""))
 			if _is_structure(kind):
-				outlaw_cells.append(cell)
-	outlaw_count = outlaw_cells.size()
+				outlaw_count += 1
+				if not seen.has(cell):
+					seen[cell] = true
+					outlaw_cells.append(cell)
+		for dk_key in deck_cells:
+			var dcell := Vector2i(dk_key.x, dk_key.y)
+			if grid.InBuildArea(dcell):
+				continue
+			if not seen.has(dcell):
+				seen[dcell] = true
+				outlaw_cells.append(dcell)
 
 
 func _is_structure(kind: String) -> bool:
-	return kind == KIND_GHOST or kind == KIND_MECH or kind == KIND_BELT or kind == KIND_SWAPPER
+	return kind == KIND_GHOST or kind == KIND_MECH or kind == KIND_BELT or kind == KIND_SWAPPER or kind == KIND_DECK
 
 
 # ---------------------------------------------------------------------------
@@ -1507,7 +1817,7 @@ func _tick_swappers(dt: float) -> void:
 			s.work_pulse = 0.5
 
 
-## 搬运手：地上充能晶 ↔ 缺电机关（原有行为，保持逐字不变）。
+## 搬运手：地上充能晶 ↔ 缺电机关（支持 ±1 层跨层换晶）。
 func _hand_action(s: SimSwapper) -> bool:
 	var mech := _needy_mechanism_near(s)
 	if mech == null:
@@ -1521,11 +1831,13 @@ func _hand_action(s: SimSwapper) -> bool:
 
 	var old_id := mech.crystal_id
 	var ground_cell := src.cell
-	cells.erase(ground_cell)
+	var ground_layer := src.layer
+	_erase_cell(ground_cell, ground_layer)
 	if not debug_infinite_energy:
 		src.charge = maxf(0.0, src.charge - s.drain)
 	src.cell = Vector2i(-1, -1)
 	src.slotted_in = mech.id
+	src.layer = mech.layer
 	src.ride_belt = -1
 	mech.crystal_id = src.id
 	if old_id >= 0:
@@ -1533,15 +1845,16 @@ func _hand_action(s: SimSwapper) -> bool:
 		if old != null:
 			old.slotted_in = -1
 			old.cell = ground_cell
+			old.layer = ground_layer
 			old.ride_belt = -1
-			cells[ground_cell] = {"kind": KIND_CRYSTAL, "id": old.id}
+			_set_cell(ground_cell, ground_layer, {"kind": KIND_CRYSTAL, "id": old.id})
 	stats["auto_swaps"] = int(stats.get("auto_swaps", 0)) + 1
 	events.CrystalChanged.emit(src.id, src.charge)
 	events.SwapperWorked.emit(s.id, mech.id, src.id)
 	return true
 
 
-## 装卸臂：带面 / 机关槽 / 地面之间的四向搬运，一次只做一个动作。
+## 装卸臂：带面 / 机关槽 / 地面之间的四向搬运，支持 ±1 层立体抓放，一次只做一个动作。
 ## 有朝向：正前方的带子是来料，背后的带子是回程，同向的带子可以上货。
 func _loader_action(s: SimSwapper) -> bool:
 	# ① 槽里的空晶：能换就一次换完（空晶走背后带 / 空地，充能晶塞回槽），机关不断电
@@ -1562,15 +1875,16 @@ func _loader_action(s: SimSwapper) -> bool:
 				spent.slotted_in = -1
 				spent.ride_belt = dest.id
 				spent.cell = dest.cell
+				spent.layer = dest.layer
 				dest.Accept(spent.id)
 				placed = true
 			else:
-				var spot := _free_ground_near(s.base, s.crystal_radius)
+				var spot := _free_ground_near(s.base, s.crystal_radius, s.layer)
 				if spot.x >= 0:
 					_detach_crystal(spent)
 					spent.slotted_in = -1
 					spent.ride_belt = -1
-					_drop_crystal_at(spent, spot)
+					_drop_crystal_at(spent, spot, s.layer)
 					placed = true
 			if placed:
 				spent_mech.crystal_id = -1
@@ -1578,6 +1892,7 @@ func _loader_action(s: SimSwapper) -> bool:
 				if not debug_infinite_energy:
 					src.charge = maxf(0.0, src.charge - s.drain)
 				src.slotted_in = spent_mech.id
+				src.layer = spent_mech.layer
 				src.ride_belt = -1
 				src.cell = Vector2i(-1, -1)
 				spent_mech.crystal_id = src.id
@@ -1593,17 +1908,18 @@ func _loader_action(s: SimSwapper) -> bool:
 			spent.slotted_in = -1
 			spent.ride_belt = dest2.id
 			spent.cell = dest2.cell
+			spent.layer = dest2.layer
 			dest2.Accept(spent.id)
 			spent_mech.crystal_id = -1
 			stats["loader_swaps"] = int(stats.get("loader_swaps", 0)) + 1
 			events.CrystalEjected.emit(spent_mech.id, spent.id)
 			return true
-		var spot2 := _free_ground_near(s.base, s.crystal_radius)
+		var spot2 := _free_ground_near(s.base, s.crystal_radius, s.layer)
 		if spot2.x >= 0:
 			_detach_crystal(spent)
 			spent.slotted_in = -1
 			spent.ride_belt = -1
-			_drop_crystal_at(spent, spot2)
+			_drop_crystal_at(spent, spot2, s.layer)
 			spent_mech.crystal_id = -1
 			stats["loader_swaps"] = int(stats.get("loader_swaps", 0)) + 1
 			events.CrystalEjected.emit(spent_mech.id, spent.id)
@@ -1621,6 +1937,7 @@ func _loader_action(s: SimSwapper) -> bool:
 			if not debug_infinite_energy:
 				src2.charge = maxf(0.0, src2.charge - s.drain)
 			src2.slotted_in = empty_mech.id
+			src2.layer = empty_mech.layer
 			src2.ride_belt = -1
 			src2.cell = Vector2i(-1, -1)
 			empty_mech.crystal_id = src2.id
@@ -1635,7 +1952,7 @@ func _loader_action(s: SimSwapper) -> bool:
 		var b: SimBelt = belts[bid]
 		if b.items.is_empty():
 			continue
-		if b.base.distance_to(s.base) > s.belt_radius + 0.001:
+		if absi(b.layer - s.layer) > 1 or _dist3(b.base, b.layer, s.base, s.layer) > s.belt_radius + 0.001:
 			continue
 		var front: SimCrystal = crystals.get(int(b.items[0]))
 		if front == null:
@@ -1643,17 +1960,17 @@ func _loader_action(s: SimSwapper) -> bool:
 			continue
 		if front.charge >= 1.0:
 			continue
-		var spot3 := _free_ground_near(b.base, s.crystal_radius)
+		var spot3 := _free_ground_near(b.base, s.crystal_radius, b.layer)
 		if spot3.x < 0:
 			continue
 		b.TakeFront()
 		front.ride_belt = -1
 		front.slotted_in = -1
-		_drop_crystal_at(front, spot3)
+		_drop_crystal_at(front, spot3, b.layer)
 		stats["loader_swaps"] = int(stats.get("loader_swaps", 0)) + 1
 		return true
 
-	# ④ 地面充能晶 → 同向的去程带
+	# ④ 地面充能晶 → 同向的去程带（或垂直升降梯）
 	var belt2 := _belt_with_room_aligned(s)
 	if belt2 != null:
 		var src3 := _charged_ground_crystal_near(s)
@@ -1662,6 +1979,7 @@ func _loader_action(s: SimSwapper) -> bool:
 			if not debug_infinite_energy:
 				src3.charge = maxf(0.0, src3.charge - s.drain)
 			src3.cell = belt2.cell
+			src3.layer = belt2.layer
 			src3.ride_belt = belt2.id
 			src3.slotted_in = -1
 			belt2.Accept(src3.id)
@@ -1671,13 +1989,13 @@ func _loader_action(s: SimSwapper) -> bool:
 	return false
 
 
-## 找到服务范围内「最缺电」的机关（没插晶或存量 < 1）。
+## 找到服务范围内「最缺电」的机关（没插晶或存量 < 1，支持 ±1 层）。
 func _needy_mechanism_near(s: SimSwapper) -> SimMechanism:
 	var best: SimMechanism = null
 	var best_charge := 2.0
 	for mid in mechanisms:
 		var m: SimMechanism = mechanisms[mid]
-		if m.base.distance_to(s.base) > s.service_radius + 0.001:
+		if absi(m.layer - s.layer) > 1 or _dist3(m.base, m.layer, s.base, s.layer) > s.service_radius + 0.001:
 			continue
 		var charge := 0.0
 		if m.crystal_id >= 0:
@@ -1692,7 +2010,7 @@ func _needy_mechanism_near(s: SimSwapper) -> SimMechanism:
 	return best
 
 
-## 服务范围内最近的一个空槽机关。
+## 服务范围内最近的一个空槽机关（支持 ±1 层）。
 func _empty_mechanism_near(s: SimSwapper) -> SimMechanism:
 	var best: SimMechanism = null
 	var best_d := INF
@@ -1700,14 +2018,16 @@ func _empty_mechanism_near(s: SimSwapper) -> SimMechanism:
 		var m: SimMechanism = mechanisms[mid]
 		if m.crystal_id >= 0:
 			continue
-		var d := m.base.distance_to(s.base)
+		if absi(m.layer - s.layer) > 1:
+			continue
+		var d := _dist3(m.base, m.layer, s.base, s.layer)
 		if d <= s.service_radius + 0.001 and d < best_d:
 			best_d = d
 			best = m
 	return best
 
 
-## 找到附近地上、够搬（>= 1 + 损耗）的最近一颗鬼晶。
+## 找到附近地上、够搬（>= 1 + 损耗）的最近一颗鬼晶（支持 ±1 层）。
 func _charged_crystal_near(s: SimSwapper) -> SimCrystal:
 	var best: SimCrystal = null
 	var best_d := INF
@@ -1717,14 +2037,16 @@ func _charged_crystal_near(s: SimSwapper) -> SimCrystal:
 			continue
 		if c.charge < 1.0 + s.drain:
 			continue
-		var d := grid.CellToWorld(c.cell).distance_to(s.base)
+		if absi(c.layer - s.layer) > 1:
+			continue
+		var d := _dist3(grid.CellToWorld(c.cell), c.layer, s.base, s.layer)
 		if d <= s.crystal_radius and d < best_d:
 			best_d = d
 			best = c
 	return best
 
 
-## 附近地上、够搬的充能晶（装卸臂用，半径取 crystal_radius）。
+## 附近地上、够搬的充能晶（装卸臂用，半径取 crystal_radius，支持 ±1 层）。
 func _charged_ground_crystal_near(s: SimSwapper) -> SimCrystal:
 	var best: SimCrystal = null
 	var best_d := INF
@@ -1734,16 +2056,17 @@ func _charged_ground_crystal_near(s: SimSwapper) -> SimCrystal:
 			continue
 		if c.charge < 1.0 + s.drain:
 			continue
-		var d := c.cell
-		var w := grid.CellToWorld(d)
-		var dist := w.distance_to(s.base)
+		if absi(c.layer - s.layer) > 1:
+			continue
+		var w := grid.CellToWorld(c.cell)
+		var dist := _dist3(w, c.layer, s.base, s.layer)
 		if dist <= s.crystal_radius and dist < best_d:
 			best_d = dist
 			best = c
 	return best
 
 
-## 附近带面上、够搬的充能晶。front_first=true 时优先拿正前方带子上的。
+## 附近带面上、够搬的充能晶（支持 ±1 层）。front_first=true 时优先拿正前方带子上的。
 func _charged_belt_crystal_near(s: SimSwapper, front_first: bool = false) -> SimCrystal:
 	var passes := [true, false] if front_first else [false]
 	for want_front in passes:
@@ -1753,10 +2076,12 @@ func _charged_belt_crystal_near(s: SimSwapper, front_first: bool = false) -> Sim
 			var b: SimBelt = belts[bid]
 			if b.items.is_empty():
 				continue
+			if absi(b.layer - s.layer) > 1:
+				continue
 			var side := s.BeltSide(b)
 			if want_front and side <= 0.15:
 				continue
-			var d := b.base.distance_to(s.base)
+			var d := _dist3(b.base, b.layer, s.base, s.layer)
 			if d > s.belt_radius + 0.001:
 				continue
 			if d >= best_d:
@@ -1774,7 +2099,7 @@ func _charged_belt_crystal_near(s: SimSwapper, front_first: bool = false) -> Sim
 	return null
 
 
-## 背后（回程方向）还有空位的传送带。没有就是没有——不会退而求其次塞到去程带上。
+## 背后（回程方向）还有空位的传送带（支持 ±1 层）。
 func _belt_with_room_behind(s: SimSwapper) -> SimBelt:
 	var best: SimBelt = null
 	var best_d := INF
@@ -1782,16 +2107,18 @@ func _belt_with_room_behind(s: SimSwapper) -> SimBelt:
 		var b: SimBelt = belts[bid]
 		if not b.HasRoom():
 			continue
+		if absi(b.layer - s.layer) > 1:
+			continue
 		if s.BeltSide(b) >= -0.15:
 			continue
-		var d := b.base.distance_to(s.base)
+		var d := _dist3(b.base, b.layer, s.base, s.layer)
 		if d <= s.belt_radius + 0.001 and d < best_d:
 			best_d = d
 			best = b
 	return best
 
 
-## 正前方、且和装置朝同一方向走（会把货带离这里）的空位传送带。
+## 正前方、且和装置朝同一方向走（或是升降梯）的空位传送带（支持 ±1 层）。
 func _belt_with_room_aligned(s: SimSwapper) -> SimBelt:
 	var best: SimBelt = null
 	var best_d := INF
@@ -1800,19 +2127,20 @@ func _belt_with_room_aligned(s: SimSwapper) -> SimBelt:
 		var b: SimBelt = belts[bid]
 		if not b.HasRoom():
 			continue
+		if absi(b.layer - s.layer) > 1:
+			continue
 		if s.BeltSide(b) <= 0.15:
 			continue
-		if b.PushDir().dot(face) < 0.5:
+		if not b.IsElevator() and b.PushDir().dot(face) < 0.5:
 			continue
-		var d := b.base.distance_to(s.base)
+		var d := _dist3(b.base, b.layer, s.base, s.layer)
 		if d <= s.belt_radius + 0.001 and d < best_d:
 			best_d = d
 			best = b
 	return best
 
 
-## 服务范围内「最需要换料」的机关：先比谁更空，再比谁更近。
-## 只比距离会让两台同距的机关里的一台永远排队（另一台一直占着臂）。
+## 服务范围内「最需要换料」的机关（支持 ±1 层）：先比谁更空，再比谁更近。
 func _spent_mechanism_near(s: SimSwapper) -> SimMechanism:
 	var best: SimMechanism = null
 	var best_charge := 2.0
@@ -1827,7 +2155,9 @@ func _spent_mechanism_near(s: SimSwapper) -> SimMechanism:
 			continue
 		if c.charge >= 1.0:
 			continue
-		var d := m.base.distance_to(s.base)
+		if absi(m.layer - s.layer) > 1:
+			continue
+		var d := _dist3(m.base, m.layer, s.base, s.layer)
 		if d > s.service_radius + 0.001:
 			continue
 		if c.charge < best_charge - 0.001 or (absf(c.charge - best_charge) <= 0.001 and d < best_d):
@@ -1845,7 +2175,7 @@ func _detach_crystal(c: SimCrystal) -> void:
 			b.RemoveItem(c.id)
 		c.ride_belt = -1
 	elif c.cell.x >= 0 and c.slotted_in < 0:
-		cells.erase(c.cell)
+		_erase_cell(c.cell, c.layer)
 	c.cell = Vector2i(-1, -1)
 
 
@@ -1864,7 +2194,7 @@ func _tick_belts(dt: float) -> void:
 				break
 
 
-## 把带子最前面那颗晶往前送一格。成功返回 true。
+## 把带子最前面那颗晶往前送一格（升降梯则垂直上升一层；高层悬边带会借重力自然下坠到低层）。成功返回 true。
 func _belt_advance(b: SimBelt) -> bool:
 	if b.items.is_empty():
 		return false
@@ -1873,12 +2203,29 @@ func _belt_advance(b: SimBelt) -> bool:
 	if c == null:
 		b.TakeFront()
 		return true
+	if b.IsElevator():
+		var up_layer := b.layer + b.vertical_step
+		if not grid.InLayer(up_layer):
+			return false
+		return _belt_deliver_to(b, c, b.cell, up_layer)
 	var to := b.cell + _dir_delta(b.facing)
 	if not grid.InField(to):
 		return false
-	var entry: Dictionary = cells.get(to, {})
+	# 先尝试送到同层 (to, b.layer)
+	if _has_cell(to, b.layer) or HasFloorSupport(to, b.layer):
+		return _belt_deliver_to(b, c, to, b.layer)
+	# 同层前方既无实体又无机架托底 → 借重力垂直落向低层第一个有实体或有台面的层！
+	if b.layer > 0:
+		for drop_l in range(b.layer - 1, -1, -1):
+			if _has_cell(to, drop_l) or HasFloorSupport(to, drop_l):
+				return _belt_deliver_to(b, c, to, drop_l)
+	return false
+
+
+func _belt_deliver_to(b: SimBelt, c: SimCrystal, to: Vector2i, to_layer: int) -> bool:
+	var entry := _get_cell(to, to_layer)
 	if entry.is_empty():
-		if _drop_crystal_at(c, to):
+		if _drop_crystal_at(c, to, to_layer):
 			b.TakeFront()
 			stats["belt_transfers"] = int(stats.get("belt_transfers", 0)) + 1
 			events.BeltDelivered.emit(b.id, c.id)
@@ -1889,9 +2236,10 @@ func _belt_advance(b: SimBelt) -> bool:
 		var nb: SimBelt = belts.get(int(entry.get("id", -1)))
 		if nb != null and nb.HasRoom():
 			b.TakeFront()
-			nb.Accept(cid)
+			nb.Accept(c.id)
 			c.ride_belt = nb.id
 			c.cell = to
+			c.layer = to_layer
 			stats["belt_transfers"] = int(stats.get("belt_transfers", 0)) + 1
 			events.BeltDelivered.emit(b.id, c.id)
 			return true
@@ -1902,6 +2250,7 @@ func _belt_advance(b: SimBelt) -> bool:
 			b.TakeFront()
 			c.ride_belt = -1
 			c.cell = Vector2i(-1, -1)
+			c.layer = m.layer
 			c.slotted_in = m.id
 			m.crystal_id = c.id
 			stats["belt_deliveries"] = int(stats.get("belt_deliveries", 0)) + 1
@@ -1965,7 +2314,7 @@ func _tick_ghosts(dt: float) -> void:
 			continue
 		for gid in ghosts:
 			var g: SimGhost = ghosts[gid]
-			if m.base.distance_to(g.base) > m.effect_radius + 0.001:
+			if _dist3(m.base, m.layer, g.base, g.layer) > m.effect_radius + 0.001:
 				continue
 			match m.effect:
 				"amp":
@@ -1986,15 +2335,24 @@ func _tick_ghosts(dt: float) -> void:
 	_pulse_centroid = Vector2.ZERO
 	var torques: Dictionary = {}
 	var supports: Dictionary = {}
-	# 鬼与鬼的物理支撑：撑鬼站着时，撑住所有「倒向它」的邻鬼
+	# 鬼与鬼的物理支撑：撑鬼站着时，撑住所有同层「倒向它」的邻鬼
 	_compute_brace_supports(torques, supports)
 	for mid in mechanisms:
 		var m2: SimMechanism = mechanisms[mid]
 		if not m2.pushing or not m2.AppliesTorque():
 			continue
+		if m2.effect == "lift":
+			# 垂直顶升机关：从正下方穿架向上顶起 (cell, layer + 1) 的鬼
+			var upper_e := _get_cell(m2.cell, m2.layer + 1)
+			if String(upper_e.get("kind", "")) == KIND_GHOST:
+				var ug: SimGhost = ghosts.get(int(upper_e.get("id", -1)))
+				if ug != null and not ug.IsRelay():
+					torques[ug.id] = float(torques.get(ug.id, 0.0)) - m2.push_torque
+					supports[ug.id] = int(supports.get(ug.id, 0)) + 1
+			continue
 		for gid in ghosts:
 			var g2: SimGhost = ghosts[gid]
-			if g2.IsRelay():
+			if g2.IsRelay() or g2.layer != m2.layer:
 				continue
 			if m2.effect == "crank":
 				if m2.SegmentDistance(g2.FootWorld()) <= g2.foot_radius + m2.head_radius:
@@ -2029,7 +2387,7 @@ func _tick_ghosts(dt: float) -> void:
 	_resolve_resonance(dt)
 
 
-## 撑鬼的支撑关系：撑鬼站着时，凡是「倒向它」的邻鬼都算被撑住。
+## 撑鬼的支撑关系：撑鬼站着时，凡是同层「倒向它」的邻鬼都算被撑住。
 ## 支撑关系同时写进本 tick 的支撑数与一条给视图画的连杆。
 func _compute_brace_supports(torques: Dictionary, supports: Dictionary) -> void:
 	links.clear()
@@ -2040,7 +2398,7 @@ func _compute_brace_supports(torques: Dictionary, supports: Dictionary) -> void:
 		if not b.IsBrace() or not b.standing:
 			continue
 		for d in dirs:
-			var e: Dictionary = cells.get(b.cell + d, {})
+			var e := _get_cell(b.cell + d, b.layer)
 			if e.is_empty() or String(e.get("kind", "")) != KIND_GHOST:
 				continue
 			var n: SimGhost = ghosts.get(int(e.get("id", -1)))
@@ -2056,18 +2414,25 @@ func _compute_brace_supports(torques: Dictionary, supports: Dictionary) -> void:
 
 
 ## 一只鬼倒下/倾倒时砸进它倒向的那一格。
-## 砸到脚（对方朝它倒）→ 帮对方立正；砸到身体（对方背对它）→ 把对方推倒。
+## 同层优先；若同层为空且自身在高层（layer > 0），顺势向下砸中低一层的邻鬼，并获重力势能加成！
 func _resolve_strike(g: SimGhost) -> void:
 	if g == null:
 		return
 	var dir := g.LeanDir()
 	var target_cell := g.cell + Vector2i(roundi(dir.x), roundi(dir.y))
-	var e: Dictionary = cells.get(target_cell, {})
+	var e := _get_cell(target_cell, g.layer)
+	var drop_mult := 1.0
+	if (e.is_empty() or String(e.get("kind", "")) != KIND_GHOST) and g.layer > 0:
+		var lower_e := _get_cell(target_cell, g.layer - 1)
+		if String(lower_e.get("kind", "")) == KIND_GHOST:
+			e = lower_e
+			drop_mult = config.vertical_strike_bonus
 	if not e.is_empty() and String(e.get("kind", "")) == KIND_GHOST and g.strike_torque > 0.0:
 		var t: SimGhost = ghosts.get(int(e.get("id", -1)))
 		if t != null and not t.IsRelay():
 			var helps := t.LeanDir() == -dir
-			t.pending_impulse += (-g.strike_torque if helps else g.strike_torque)
+			var torque_val := g.strike_torque * drop_mult
+			t.pending_impulse += (-torque_val if helps else torque_val)
 			stats["strikes"] = int(stats.get("strikes", 0)) + 1
 			events.GhostStruck.emit(g.id, t.id, t.base, helps)
 	if g.pulse_on_strike:
@@ -2094,16 +2459,17 @@ func _rebuild_field() -> void:
 	field.Clear()
 	for id in ghosts:
 		var g: SimGhost = ghosts[id]
+		var gh := grid.LayerY(g.layer)
 		# 冲击脉冲的短窗口波源（锤鬼 / 摆锤鬼）
 		if g.burst_active > 0.0:
-			field.AddSource(g.base, g.burst_period, g.burst_phase, g.EffAmplitude(), g.EffRange())
+			field.AddSource(g.base, g.burst_period, g.burst_phase, g.EffAmplitude(), g.EffRange(), gh)
 		if g.IsRelay():
 			if g.relay_active > 0.0:
-				field.AddSource(g.base, g.relay_period, g.relay_phase, g.EffAmplitude(), g.EffRange())
+				field.AddSource(g.base, g.relay_period, g.relay_phase, g.EffAmplitude(), g.EffRange(), gh)
 			continue
 		# 撑鬼只有在承重时才是波源；普通鬼立正就是波源
 		if g.standing and (not g.IsBrace() or g.support_load > 0):
-			field.AddSource(g.base, g.EffPeriod(), g.phase, g.EffAmplitude(), g.EffRange())
+			field.AddSource(g.base, g.EffPeriod(), g.phase, g.EffAmplitude(), g.EffRange(), gh)
 
 
 func _on_ghost_pulse(ghost_id: int, pos: Vector2, amplitude: float, period: float) -> void:
@@ -2115,7 +2481,7 @@ func _on_ghost_pulse(ghost_id: int, pos: Vector2, amplitude: float, period: floa
 	stats["pulses"] = int(stats["pulses"]) + 1
 	var g: SimGhost = ghosts[ghost_id]
 	for i in g.charges_per_pulse:
-		var c := _nearest_chargable_crystal(pos, g.EffRange())
+		var c := _nearest_chargable_crystal(pos, g.EffRange(), g.layer)
 		if c == null:
 			break
 		var added := c.AddCharge(g.charge_amount)
@@ -2124,14 +2490,14 @@ func _on_ghost_pulse(ghost_id: int, pos: Vector2, amplitude: float, period: floa
 			events.CrystalChanged.emit(c.id, c.charge)
 			if c.cell.x >= 0:
 				events.CrystalCharged.emit(ghost_id, c.id, pos, grid.CellToWorld(c.cell), added)
-	# 接力：脉冲扫到的接力鬼排一次发射（下一 tick 起生效）。
+	# 接力：脉冲扫到的接力鬼（含跨层立体射程内）排一次发射（下一 tick 起生效）。
 	for rid in ghosts:
 		if rid == ghost_id:
 			continue
 		var r: SimGhost = ghosts[rid]
 		if not r.IsRelay():
 			continue
-		if pos.distance_to(r.base) <= g.EffRange():
+		if _dist3(pos, g.layer, r.base, r.layer) <= g.EffRange():
 			r.ScheduleRelay(time, period)
 
 
@@ -2180,14 +2546,14 @@ func _fire_resonance() -> void:
 	events.ResonanceBurst.emit(centroid, _pulse_tick_sum, config.resonance_radius)
 
 
-func _nearest_chargable_crystal(pos: Vector2, radius: float) -> SimCrystal:
+func _nearest_chargable_crystal(pos: Vector2, radius: float, src_layer: int = 0) -> SimCrystal:
 	var best: SimCrystal = null
 	var best_d := INF
 	for id in crystals:
 		var c: SimCrystal = crystals[id]
 		if not c.IsChargable():
 			continue
-		var d := pos.distance_to(grid.CellToWorld(c.cell))
+		var d := _dist3(pos, src_layer, grid.CellToWorld(c.cell), c.layer)
 		if d <= radius and d < best_d:
 			best_d = d
 			best = c
@@ -2211,9 +2577,9 @@ func _tick_enemies(dt: float) -> void:
 				_kill_enemy(e, false)
 				continue
 
-		# 魅会先去拆「越界造物」——这是扩张的真实代价。
+		# 魅会先去拆「越界造物」——这是扩张的真实代价（支持拆毁高层结构）。
 		var target := _enemy_outlaw_target(e)
-		if target.x >= 0 and cells.has(target):
+		if target.x >= 0 and (TopEntityLayer(target) >= 0 or TopSupportLayer(target) > 0):
 			var tp := grid.CellToWorld(target)
 			var td := e.pos.distance_to(tp)
 			if td <= 0.62:
@@ -2249,14 +2615,21 @@ func _enemy_outlaw_target(e: SimEnemy) -> Vector2i:
 	return best
 
 
-## 拆掉一处越界造物，魅也被这次啃食耗尽。
+## 拆掉一处越界造物（优先拆该列最高层的造物或空机架，保持承重不变量），魅也被这次啃食耗尽。
 func _raze_outlaw(cell: Vector2i, e: SimEnemy) -> void:
-	var entry: Dictionary = cells.get(cell, {})
-	if entry.is_empty():
-		return
-	var kind := String(entry.get("kind", ""))
-	var id := int(entry.get("id", -1))
-	_remove_entity(cell, 0.0)
+	var kind := ""
+	var top_ent := TopEntityLayer(cell)
+	if top_ent >= 0:
+		var entry := _get_cell(cell, top_ent)
+		kind = String(entry.get("kind", ""))
+		_remove_entity(cell, 0.0, top_ent)
+	else:
+		var top_dk := TopSupportLayer(cell)
+		if top_dk >= 1:
+			kind = KIND_DECK
+			RemoveDeckAt(cell, top_dk, 0.0)
+		else:
+			return
 	stats["outlaw_lost"] = int(stats.get("outlaw_lost", 0)) + 1
 	events.OutlawRazed.emit(cell, kind)
 	# 啃食者同归于尽：每个越界造物最多换掉一只魅。
@@ -2561,26 +2934,27 @@ func DebugRefillAllCrystals() -> int:
 
 
 ## 在指定格（或附近最近空格）生成一颗满电鬼晶，便于调试供电。
-func DebugSpawnChargedCrystal(preferred_cell: Vector2i, type_id: String = "crystal") -> Dictionary:
+func DebugSpawnChargedCrystal(preferred_cell: Vector2i, type_id: String = "crystal", layer: int = 0) -> Dictionary:
 	if run_state != PLAYING:
 		return _err("run_not_playing")
 	var target := preferred_cell
 	if not grid.InField(target):
 		target = Vector2i(int(grid.width * 0.5), int(grid.height * 0.5))
-	if cells.has(target):
-		target = _claim_belt_drop(target, [target])
-	if target.x < 0 or not grid.InField(target) or cells.has(target):
+	var dst_layer := layer if HasFloorSupport(target, layer) else 0
+	if _has_cell(target, dst_layer):
+		target = _claim_belt_drop(target, [target], dst_layer)
+	if target.x < 0 or not grid.InField3(target, dst_layer) or _has_cell(target, dst_layer):
 		return _err("no_room")
 	var def := _def_for(KIND_CRYSTAL, type_id)
 	if def.is_empty():
 		return _err("unknown_type")
 	var cap := float(def.get("capacity", 5.0))
-	var c := _create_crystal(type_id, target, cap)
+	var c := _create_crystal(type_id, target, cap, true, -1, dst_layer)
 	if c == null:
 		return _err("create_failed")
 	events.Built.emit(KIND_CRYSTAL, c.id, target)
 	_refresh_after_change()
-	return {"ok": true, "reason": "", "id": c.id, "cell": target}
+	return {"ok": true, "reason": "", "id": c.id, "cell": target, "layer": dst_layer}
 
 
 ## 立即清除场上所有存活的魅（用于跳过交战或排错）。
@@ -2655,9 +3029,9 @@ func DebugTriggerResonance() -> void:
 	_refresh_after_change()
 
 
-## 清空场上全部实体与手持鬼晶（保留当前预算与解锁），广播 WorldRestored 供视图重建。
+## 清空场上全部实体与机架与手持鬼晶（保留当前预算与解锁），广播 WorldRestored 供视图重建。
 func DebugClearBoard() -> int:
-	var removed := ghosts.size() + mechanisms.size() + crystals.size() + swappers.size() + belts.size()
+	var removed := ghosts.size() + mechanisms.size() + crystals.size() + swappers.size() + belts.size() + decks.size()
 	_clear_entities()
 	held_crystal = -1
 	links.clear()
@@ -2718,6 +3092,7 @@ func DebugTelemetry() -> Dictionary:
 		"pushing": pushing,
 		"crystals": crystals.size(),
 		"belts": belts.size(),
+		"decks": decks.size(),
 		"swappers": swappers.size(),
 		"enemies": enemies.size(),
 		"links": links.size(),

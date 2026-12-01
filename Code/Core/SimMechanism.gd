@@ -7,6 +7,7 @@ extends RefCounted
 ## effect 决定它把鬼能变成什么（数据驱动，见 Data/mechanisms/*.json）：
 ##   push  —— 顶：把力矩打在鬼的脚（压回立正）或身体（推倒）。默认。
 ##   crank —— 长撬：沿朝向的一条线段同时顶住多只鬼的脚（一根顶杆撑两只）。
+##   lift  —— 顶升：垂直向上穿过龙门机架，从正下方顶住上一层同一格的鬼（计入支撑）。
 ##   tune  —— 节拍：把半径内鬼的固有周期改写成 target_period（让不同鬼能相干叠加）。
 ##   amp   —— 共鸣腔：放大半径内鬼的脉冲振幅。
 ##   reach —— 传声筒：放大半径内鬼的脉冲射程。
@@ -18,6 +19,7 @@ var id: int = -1
 var type_id: String = ""
 var def: Dictionary = {}
 var cell: Vector2i = Vector2i.ZERO
+var layer: int = 0
 var facing: int = 0
 var base: Vector2 = Vector2.ZERO
 
@@ -41,11 +43,12 @@ var target_period: float = 0.0
 var cost: int = 0
 
 
-func Configure(id_: int, type_id_: String, d: Dictionary, cell_: Vector2i, facing_: int, base_: Vector2) -> SimMechanism:
+func Configure(id_: int, type_id_: String, d: Dictionary, cell_: Vector2i, facing_: int, base_: Vector2, layer_: int = 0) -> SimMechanism:
 	id = id_
 	type_id = type_id_
 	def = d
 	cell = cell_
+	layer = maxi(0, layer_)
 	facing = facing_
 	base = base_
 	cost = int(d.get("cost", 0))
@@ -107,9 +110,14 @@ func SegmentDistance(point: Vector2) -> float:
 	return point.distance_to(a + ab * t)
 
 
-## 这台机关会不会把鬼「顶回立正」（push / crank 才吃接触判定）。
+## 这台机关是不是垂直向上顶升上一层鬼（lift）。
+func IsVerticalLift() -> bool:
+	return effect == "lift"
+
+
+## 这台机关会不会把鬼「顶回立正」（push / crank / lift 才吃接触判定）。
 func AppliesTorque() -> bool:
-	return effect == "push" or effect == "crank"
+	return effect == "push" or effect == "crank" or effect == "lift"
 
 
 ## 是不是「改鬼参数」的机关（tune / amp / reach）。
@@ -122,6 +130,7 @@ func Export() -> Dictionary:
 		"id": id,
 		"type": type_id,
 		"cell": [cell.x, cell.y],
+		"layer": layer,
 		"facing": facing,
 		"crystal": crystal_id,
 		"push_timer": push_timer,
@@ -133,6 +142,7 @@ func Import(data: Dictionary) -> void:
 	type_id = String(data.get("type", type_id))
 	var c: Array = data.get("cell", [cell.x, cell.y])
 	cell = Vector2i(int(c[0]), int(c[1]))
+	layer = maxi(0, int(data.get("layer", 0)))
 	facing = int(data.get("facing", facing))
 	crystal_id = int(data.get("crystal", -1))
 	push_timer = float(data.get("push_timer", 0.0))

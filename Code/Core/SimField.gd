@@ -12,8 +12,11 @@ extends RefCounted
 ## 不需要任何写死的组合规则表。
 
 var speed: float = 6.0
+## 垂直高差对三维波传播距离的权重（默认 0.55，使上下两层同频鬼可在正下方自然相干叠加越清场线）。
+var vertical_weight: float = 0.55
 
 var _pos: PackedVector2Array = PackedVector2Array()
+var _height: PackedFloat64Array = PackedFloat64Array()
 var _period: PackedFloat64Array = PackedFloat64Array()
 var _phase: PackedFloat64Array = PackedFloat64Array()
 var _amp: PackedFloat64Array = PackedFloat64Array()
@@ -23,17 +26,19 @@ var _range: PackedFloat64Array = PackedFloat64Array()
 ## 清空所有波源（每 tick 由 Sim 重建，源数量很小）。
 func Clear() -> void:
 	_pos.clear()
+	_height.clear()
 	_period.clear()
 	_phase.clear()
 	_amp.clear()
 	_range.clear()
 
 
-## 追加一个波源。
-func AddSource(pos: Vector2, period: float, phase: float, amplitude: float, range_units: float) -> void:
+## 追加一个波源（height 默认 0.0，与旧 2D 口径完全一致）。
+func AddSource(pos: Vector2, period: float, phase: float, amplitude: float, range_units: float, height: float = 0.0) -> void:
 	if period <= 0.0 or amplitude <= 0.0 or range_units <= 0.0:
 		return
 	_pos.append(pos)
+	_height.append(height)
 	_period.append(period)
 	_phase.append(phase)
 	_amp.append(amplitude)
@@ -49,7 +54,9 @@ func SourceCount() -> int:
 func Clone() -> SimField:
 	var copy := SimField.new()
 	copy.speed = speed
+	copy.vertical_weight = vertical_weight
 	copy._pos = _pos.duplicate()
+	copy._height = _height.duplicate()
 	copy._period = _period.duplicate()
 	copy._phase = _phase.duplicate()
 	copy._amp = _amp.duplicate()
@@ -57,8 +64,8 @@ func Clone() -> SimField:
 	return copy
 
 
-## 采样某点的合成振幅（峰值包络口径）。
-func EnvelopeAt(p: Vector2) -> float:
+## 采样某点的合成振幅（峰值包络口径；height 默认 0.0 即地面层）。
+func EnvelopeAt(p: Vector2, height: float = 0.0) -> float:
 	var count := _pos.size()
 	if count == 0:
 		return 0.0
@@ -66,7 +73,8 @@ func EnvelopeAt(p: Vector2) -> float:
 	var real := {}
 	var imag := {}
 	for i in count:
-		var d := p.distance_to(_pos[i])
+		var dz := (height - _height[i]) * vertical_weight
+		var d := p.distance_to(_pos[i]) if absf(dz) <= 0.00001 else sqrt(p.distance_squared_to(_pos[i]) + dz * dz)
 		var r := _range[i]
 		if d >= r:
 			continue

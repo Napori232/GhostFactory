@@ -17,18 +17,20 @@ var def: Dictionary = {}
 var charge: float = 0.0
 var capacity: float = 3.0
 var cell: Vector2i = Vector2i(-1, -1)  # (-1,-1) 表示不在场上
+var layer: int = 0
 var slotted_in: int = -1               # >=0 表示插在某台机关里
 var ride_belt: int = -1                # >=0 表示躺在某条传送带上
 var cost: int = 0
 
 
-func Configure(id_: int, type_id_: String, d: Dictionary, cell_: Vector2i, charge_: float) -> SimCrystal:
+func Configure(id_: int, type_id_: String, d: Dictionary, cell_: Vector2i, charge_: float, layer_: int = 0) -> SimCrystal:
 	id = id_
 	type_id = type_id_
 	def = d
 	capacity = maxf(1.0, float(d.get("capacity", 3.0)))
 	charge = clampf(charge_, 0.0, capacity)
 	cell = cell_
+	layer = maxi(0, layer_)
 	slotted_in = -1
 	ride_belt = -1
 	cost = int(d.get("cost", 0))
@@ -62,6 +64,7 @@ func Export() -> Dictionary:
 		"id": id,
 		"type": type_id,
 		"cell": [cell.x, cell.y],
+		"layer": layer,
 		"charge": charge,
 		"slotted": slotted_in,
 		"belt": ride_belt,
@@ -73,6 +76,7 @@ func Import(data: Dictionary) -> void:
 	type_id = String(data.get("type", type_id))
 	var c: Array = data.get("cell", [cell.x, cell.y])
 	cell = Vector2i(int(c[0]), int(c[1]))
+	layer = maxi(0, int(data.get("layer", 0)))
 	charge = clampf(float(data.get("charge", charge)), 0.0, capacity)
 	slotted_in = int(data.get("slotted", -1))
 	ride_belt = int(data.get("belt", -1))

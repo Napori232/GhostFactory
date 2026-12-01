@@ -54,6 +54,8 @@ signal RunFailed(reason: String)
 ## 建造 / 拆除。
 signal Built(kind: String, entity_id: int, cell: Vector2i)
 signal Removed(kind: String, entity_id: int)
+## 龙门承重机架增删（cell, layer >= 1, built=true/false）。
+signal DeckChanged(cell: Vector2i, layer: int, built: bool)
 ## 整体挪位（鬼 / 机关 / 传送带 / 搬运装置）。插槽里的鬼晶会跟着一起走。
 signal Moved(kind: String, entity_id: int, from_cell: Vector2i, to_cell: Vector2i)
 ## 原地旋转朝向（鬼 / 机关 / 传送带 / 装卸臂）。

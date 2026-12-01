@@ -25,6 +25,10 @@ var _buff_ring: MeshInstance3D
 var _buff_ring_mat: StandardMaterial3D
 var _body_color: Color = Color(0.47, 0.83, 1.0)
 var _glow_color: Color = Color(0.78, 0.95, 1.0)
+var _art_anim: AnimationPlayer
+var _art_glow_mats: Array = []
+var _art_sprite: Sprite3D
+var _was_standing: bool = false
 
 
 func Bind(sim: Sim, ghost_id: int) -> void:
@@ -32,7 +36,7 @@ func Bind(sim: Sim, ghost_id: int) -> void:
 	var g: SimGhost = sim.ghosts.get(ghost_id)
 	if g != null:
 		_build(g)
-		position = Vector3(g.base.x, 0.0, g.base.y)
+		position = Vector3(g.base.x, sim.grid.LayerY(g.layer), g.base.y)
 
 
 func _build(g: SimGhost) -> void:
@@ -44,6 +48,26 @@ func _build(g: SimGhost) -> void:
 	var size_arr: Array = geo.get("body", [0.62, 1.02, 0.46])
 	var body_size := Vector3(float(size_arr[0]), float(size_arr[1]), float(size_arr[2]))
 
+	_relay_rings.clear()
+	_lock_mats.clear()
+	_prop_pad_mat = null
+	_art_anim = null
+	_art_glow_mats.clear()
+	_art_sprite = null
+
+	# 优先加载 Assets/Art 外部 3D 模型或 2.5D 立绘；缺失时无缝回退程序化造型
+	var art := ArtRegistry.InstantiateVisual("ghost", g.type_id, body_size.y)
+	if bool(art.get("ok", false)):
+		add_child(art["root"] as Node3D)
+		_body = art["pivot"] as Node3D
+		_art_anim = art.get("anim") as AnimationPlayer
+		_art_glow_mats = art.get("glow_mats", [])
+		_art_sprite = art.get("sprite") as Sprite3D
+		_stand_emission = 0.65
+		_build_ring(glow_color)
+		_build_buff_ring()
+		return
+
 	_body = Node3D.new()
 	add_child(_body)
 
@@ -52,9 +76,6 @@ func _build(g: SimGhost) -> void:
 	_body_mat.rim = 0.55
 	_body_mat.rim_tint = 0.3
 	_head_mat = Palette.Glow(glow_color.darkened(0.12), 0.0)
-	_relay_rings.clear()
-	_lock_mats.clear()
-	_prop_pad_mat = null
 
 	var style := String(geo.get("style", "lean"))
 	match style:
@@ -510,10 +531,11 @@ func Sync(sim: Sim, now: float) -> void:
 		visible = false
 		return
 	visible = true
-	position = Vector3(g.base.x, 0.0, g.base.y)
+	position = Vector3(g.base.x, sim.grid.LayerY(g.layer), g.base.y)
 	_lean = g.LeanDir()
 	rotation.y = atan2(_lean.x, _lean.y)
-	_body.rotation.x = g.angle
+	if _body != null:
+		_body.rotation.x = g.angle
 
 	var energy := 0.0
 	var head_energy := 0.0
@@ -548,8 +570,22 @@ func Sync(sim: Sim, now: float) -> void:
 			energy *= 0.35
 			head_energy *= 0.45
 
-	_body_mat.emission_energy_multiplier = energy
-	_head_mat.emission_energy_multiplier = head_energy
+	if _body_mat != null:
+		_body_mat.emission_energy_multiplier = energy
+	if _head_mat != null:
+		_head_mat.emission_energy_multiplier = head_energy
+	for gm in _art_glow_mats:
+		(gm as StandardMaterial3D).emission_energy_multiplier = head_energy
+	if _art_sprite != null:
+		_art_sprite.modulate = Color.WHITE if active_ring else Color(0.76, 0.82, 0.88, 1.0)
+	if _art_anim != null:
+		if active_ring and not _was_standing:
+			ArtRegistry.PlayAnim(_art_anim, "stand")
+		elif not active_ring and _was_standing:
+			ArtRegistry.PlayAnim(_art_anim, "fall")
+		elif not _art_anim.is_playing():
+			ArtRegistry.PlayAnim(_art_anim, "stand" if active_ring else "idle")
+	_was_standing = active_ring
 
 	# 受力脚指示：被机关或撑鬼顶住时微微泛光，接触状态一目了然
 	if _foot_mat != null:

@@ -71,11 +71,16 @@ static func CrystalSpecs(level_id: String) -> Array:
 	return out
 
 
-## 清空场上已有东西（参考解从一块干净的地开始；拆除按 70% 返还，和玩家一致）。
+## 清空场上已有东西（参考解从一块干净的地开始；从高层到低层清实体再清机架，按 70% 返还）。
 static func _clear_field(sim: Sim) -> void:
-	for cell in sim.cells.keys():
-		if sim.cells.has(cell):
-			sim.RemoveAt(cell, true)
+	for layer in range(sim.grid.max_layers - 1, -1, -1):
+		for k in sim.cells_3d.keys():
+			if k.z == layer and sim.cells_3d.has(k):
+				sim.RemoveAt(Vector2i(k.x, k.y), true, layer)
+	for layer in range(sim.grid.max_layers - 1, 0, -1):
+		for k in sim.deck_cells.keys():
+			if k.z == layer and sim.deck_cells.has(k):
+				sim.RemoveDeckAt(Vector2i(k.x, k.y), layer)
 
 
 ## 在 sim 上搭参考机器。返回 {built, failed, cost, units}。
@@ -281,7 +286,7 @@ static func _make_room(sim: Sim, cell: Vector2i) -> bool:
 	return not sim.cells.has(cell)
 
 
-## 参考玩家的手：机关里没电就换一颗地上的充能晶。
+## 参考玩家的手：机关里没电就换一颗地上的充能晶（支持多层机关）。
 static func _feed(sim: Sim, mech: SimMechanism) -> void:
 	if mech == null or not sim.mechanisms.has(mech.id):
 		return
@@ -289,16 +294,16 @@ static func _feed(sim: Sim, mech: SimMechanism) -> void:
 		var c: SimCrystal = sim.crystals.get(mech.crystal_id)
 		if c != null and c.charge >= 1.0:
 			return
-		sim.EjectCrystal(mech.cell)
+		sim.EjectCrystal(mech.cell, mech.layer)
 	if sim.held_crystal >= 0:
 		var spot := _free_cell_near(sim, mech.cell)
 		if spot.x >= 0:
-			sim.DropHeld(spot)
+			sim.DropHeld(spot, 0)
 	var src := _find_charged_on_ground(sim)
 	if src == null:
 		return
-	if bool(sim.PickCrystal(src.cell).get("ok", false)):
-		sim.InsertHeld(mech.cell)
+	if bool(sim.PickCrystal(src.cell, src.layer).get("ok", false)):
+		sim.InsertHeld(mech.cell, mech.layer)
 
 
 static func _free_cell_near(sim: Sim, cell: Vector2i) -> Vector2i:

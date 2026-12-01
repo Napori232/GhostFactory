@@ -35,6 +35,8 @@ signal EjectRequested(cell: Vector2i)
 signal BeltPickRequested(cell: Vector2i)
 signal EyeModeRequested
 signal PlanModeRequested
+signal LayerSelected(layer: int)
+signal LayerSliceToggled
 signal VolumeChanged(linear: float)
 signal MuteToggled(muted: bool)
 signal ShakeToggled(enabled: bool)
@@ -52,6 +54,7 @@ var _sub_label: Label
 var _obj_label: Label
 var _wave_value: Label
 var _countdown_value: Label
+var _wave_cd_box: Control
 var _skip_prep_button: Button
 var _hold_prep_button: Button
 var _lab_bar: PanelContainer
@@ -90,6 +93,12 @@ var _right_panel: PanelContainer
 var _hint_panel: PanelContainer
 var _top_panel: PanelContainer
 var _eye_bar: PanelContainer
+var _layer_bar: PanelContainer
+var _layer_buttons: Array = []
+var _layer_slice_btn: Button
+var _active_layer: int = 0
+var _max_layers: int = 1
+var _layer_slice: bool = false
 var _selected_type_id: String = ""
 var _reticle: Control
 var _reticle_ticks: Array = []
@@ -100,6 +109,7 @@ var _gaze_badge: Label
 var _gaze_body: Label
 var _gaze_foot: Label
 var _gaze_cell: Vector2i = Vector2i(-999, -999)
+var _gaze_layer: int = 0
 var _gaze_suppressed: bool = false
 var _plan_bar: PanelContainer
 var _plan_preview: Label
@@ -112,6 +122,7 @@ var _ins_rotate: Button
 var _ins_remove: Button
 var _ins_eject: Button
 var _inspector_cell: Vector2i = Vector2i(-999, -999)
+var _inspector_layer: int = 0
 
 var _intro: Control
 var _intro_home: Control
@@ -213,6 +224,7 @@ func Bind(sim_ref: Sim, codex_ref: Codex = null, meta_ref: Dictionary = {}) -> v
 	_build_held_slot()
 	_build_inspector()
 	_build_eye_bar()
+	_build_layer_bar()
 	_build_reticle()
 	_build_gaze_panel()
 	_build_plan_bar()
@@ -221,10 +233,10 @@ func Bind(sim_ref: Sim, codex_ref: Codex = null, meta_ref: Dictionary = {}) -> v
 	_build_toast()
 	_build_clear_fx()
 	_build_intro()
+	_build_overlay()
 	_build_help()
 	_build_codex()
 	_build_menu()
-	_build_overlay()
 	_build_debug_panel()
 
 	sim.events.HintChanged.connect(_on_hint_changed)
@@ -275,11 +287,20 @@ func SetProbeText(text: String, accent: Color = Palette.ACCENT) -> void:
 		_probe_label.add_theme_color_override("font_color", accent)
 
 
-## 更新第一人称凝视观察目标（悬停/指针指向的实体格）。
-func SetGazeTarget(cell: Vector2i, _unused_flag: bool = false, suppress_card: bool = false) -> void:
+## 更新第一人称凝视观察目标（悬停/指针指向的实体格与楼层）。
+func SetGazeTarget(cell: Vector2i, _unused_flag: bool = false, suppress_card: bool = false, layer: int = 0) -> void:
 	_gaze_cell = cell
+	_gaze_layer = layer
 	_gaze_suppressed = suppress_card
 	_refresh_gaze()
+
+
+## 更新 Z 轴施工楼层指示与层切透视状态（由 Main 在切换楼层 / Z 键切透视时调用）。
+func SetLayerState(active_layer: int, max_layers: int, slice_mode: bool) -> void:
+	_active_layer = active_layer
+	_max_layers = max_layers
+	_layer_slice = slice_mode
+	_refresh_layer_bar()
 
 
 func Refresh(dt: float) -> void:
@@ -295,18 +316,23 @@ func Refresh(dt: float) -> void:
 		_wave_value.text = "%d / %d" % [current, total]
 	var is_prep := sim.waves.state == SimWaves.PREP and sim.run_state == Sim.PLAYING
 	var is_lab := sim.IsLabPrep()
+	var wave_tip := ""
 	if is_lab:
 		_countdown_value.text = "试机中"
 		_countdown_value.add_theme_color_override("font_color", Palette.WARN)
-		_wave_preview.text = _next_wave_text()
+		wave_tip = "下一波预告：\n" + _next_wave_text()
 	elif is_prep:
 		_countdown_value.text = "%d 秒" % int(ceil(sim.waves.time_to_wave))
 		_countdown_value.add_theme_color_override("font_color", Palette.TEXT)
-		_wave_preview.text = _next_wave_text()
+		wave_tip = "下一波预告：\n" + _next_wave_text()
 	else:
 		_countdown_value.text = "交战中"
 		_countdown_value.add_theme_color_override("font_color", Palette.TEXT)
-		_wave_preview.text = "交战中"
+		wave_tip = "当前交战中 · 场上剩余 %d 只魅" % sim.enemies.size()
+	if _wave_cd_box != null:
+		_wave_cd_box.tooltip_text = wave_tip
+	if _wave_preview != null:
+		_wave_preview.text = _next_wave_text() if (is_lab or is_prep) else "交战中"
 	if _skip_prep_button != null:
 		_skip_prep_button.visible = is_prep and (is_lab or sim.waves.time_to_wave > 0.5)
 	if _hold_prep_button != null:
@@ -334,15 +360,15 @@ func Refresh(dt: float) -> void:
 		var on := i < sim.breaches
 		dot.self_modulate = Palette.DANGER if on else Color(0.34, 0.12, 0.16)
 
-	_gauge.SetValues(sim.ResonanceIndex(), sim.DamageLine(), sim.ClearLine())
-	_peak_value.text = "%.2f" % sim.ResonanceIndex()
-
-	var standing := 0
-	for id in sim.ghosts:
-		if sim.ghosts[id].standing:
-			standing += 1
-	_standing_value.text = "%d / %d" % [standing, sim.ghosts.size()]
-	_enemy_value.text = str(sim.enemies.size())
+	if _right_panel != null and _right_panel.visible:
+		_gauge.SetValues(sim.ResonanceIndex(), sim.DamageLine(), sim.ClearLine())
+		_peak_value.text = "%.2f" % sim.ResonanceIndex()
+		var standing := 0
+		for id in sim.ghosts:
+			if sim.ghosts[id].standing:
+				standing += 1
+		_standing_value.text = "%d / %d" % [standing, sim.ghosts.size()]
+		_enemy_value.text = str(sim.enemies.size())
 	if _territory_value != null:
 		var rect := sim.grid.build_rect
 		_territory_value.text = "%d×%d" % [rect.size.x, rect.size.y]
@@ -399,7 +425,7 @@ func Refresh(dt: float) -> void:
 				String(def.get("proverb", "")),
 			]
 
-	if _res_bar != null:
+	if _res_bar != null and _right_panel != null and _right_panel.visible:
 		var charge := clampf(sim.resonance_charge, 0.0, 1.0)
 		_res_bar.value = charge * 100.0
 		_res_label.text = "%d%%" % int(round(charge * 100.0))
@@ -493,6 +519,9 @@ func ShowToast(text: String) -> void:
 
 func ShowIntro() -> void:
 	_intro.visible = true
+	if _toast_panel != null:
+		_toast_panel.visible = false
+		_toast_t = 0.0
 	_set_play_ui_visible(false)
 	_active_intro_mod = GameSession.modifier_id
 	_refresh_intro_meta()
@@ -763,14 +792,17 @@ func _refresh_intro_meta() -> void:
 
 
 func _set_play_ui_visible(on: bool) -> void:
-	for panel in [_top_panel, _right_panel, _hint_panel, _build_bar, _inspector, _held_panel, _boss_panel, _plan_bar, _lab_bar, _probe_panel, _eye_bar]:
+	for panel in [_top_panel, _hint_panel, _build_bar, _inspector, _held_panel, _boss_panel, _plan_bar, _lab_bar, _probe_panel, _eye_bar, _layer_bar]:
 		if panel != null:
 			panel.visible = on and (panel != _inspector or _inspector_cell.x >= 0) \
 				and (panel != _held_panel or sim.held_crystal >= 0) \
 				and (panel != _plan_bar or _plan_mode) \
 				and (panel != _eye_bar or _eye_mode) \
+				and (panel != _layer_bar or _max_layers > 1) \
 				and (panel != _lab_bar or (sim != null and sim.IsLabPrep() and not _plan_mode)) \
 				and (panel != _probe_panel)
+	if _right_panel != null:
+		_right_panel.visible = false
 	if _reticle != null:
 		_reticle.visible = on and _eye_mode and not IsModalOpen()
 	if _reticle_tag != null and not on:
@@ -779,6 +811,8 @@ func _set_play_ui_visible(on: bool) -> void:
 		_gaze_panel.visible = false
 	if not on and tutorial_guide != null:
 		tutorial_guide.visible = false
+	if on:
+		_refresh_layer_bar()
 
 
 func HideIntro() -> void:
@@ -788,10 +822,8 @@ func HideIntro() -> void:
 	_set_play_ui_visible(true)
 	if _eye_mode:
 		_refresh_gaze()
-	# 进场组合动效：顶栏微滑、右栏滑入、底部图纸卡牌交错级联浮现
+	# 进场组合动效：顶栏微滑、底部图纸卡牌交错级联浮现
 	UiMotion.SlideIn(_top_panel, Vector2(0.0, -14.0), 0.24)
-	if _right_panel != null and _right_panel.visible:
-		UiMotion.SlideIn(_right_panel, Vector2(18.0, 0.0), 0.26)
 	var cards: Array = []
 	for tid in _buttons:
 		var c: Control = _buttons[tid]
@@ -830,6 +862,21 @@ func CloseTopModal() -> bool:
 
 func HideOverlay() -> void:
 	_overlay.visible = false
+
+
+## 当前是否正处于通关/失败结算面板（且未被菜单/帮助/手记盖住）。
+func IsOverlayOpen() -> bool:
+	return _overlay != null and _overlay.visible
+
+
+## 键盘快捷键（Enter）触发当前结算面板的主按钮（下一夜 / 再守一夜 / 回溯到上一波）。
+func TriggerOverlayPrimary() -> bool:
+	if not IsOverlayOpen() or _overlay_button == null or not _overlay_button.visible or _overlay_button.disabled:
+		return false
+	if (_help != null and _help.visible) or (_codex_panel != null and _codex_panel.visible) or (_menu != null and _menu.visible):
+		return false
+	_overlay_button.pressed.emit()
+	return true
 
 
 func ToggleHelp() -> void:
@@ -889,19 +936,21 @@ func SetEyeMode(eye: bool) -> void:
 	if _build_bar != null:
 		_build_bar.visible = not IsIntroVisible()
 	if _right_panel != null:
-		_right_panel.visible = not IsIntroVisible()
+		_right_panel.visible = false
 	if _hint_panel != null:
 		_hint_panel.visible = not IsIntroVisible()
-		_hint_panel.offset_right = -274.0
+		_hint_panel.offset_right = -16.0
 	if _inspector != null:
 		_inspector.visible = _inspector_cell.x >= 0 and not IsIntroVisible()
+	_refresh_layer_bar()
 	if eye:
 		_refresh_gaze()
 
 
-func ShowInspector(cell: Vector2i) -> void:
-	var was_same := _inspector.visible and _inspector_cell == cell
+func ShowInspector(cell: Vector2i, layer: int = 0) -> void:
+	var was_same := _inspector.visible and _inspector_cell == cell and _inspector_layer == layer
 	_inspector_cell = cell
+	_inspector_layer = layer
 	_inspector.visible = not IsIntroVisible()
 	_refresh_inspector()
 	if _inspector.visible and not was_same:
@@ -912,6 +961,7 @@ func ShowInspector(cell: Vector2i) -> void:
 
 func HideInspector() -> void:
 	_inspector_cell = Vector2i(-999, -999)
+	_inspector_layer = 0
 	if _inspector != null:
 		_inspector.visible = false
 	if _eye_mode:
@@ -937,12 +987,37 @@ func _compute_level_pool() -> void:
 
 
 func _refresh_inspector() -> void:
-	var entry := sim.CellEntity(_inspector_cell)
+	var entry := sim.CellEntity(_inspector_cell, _inspector_layer)
 	if entry.is_empty():
-		HideInspector()
+		var dk := sim.DeckAt(_inspector_cell, _inspector_layer) if _inspector_layer >= 1 else null
+		if dk == null:
+			HideInspector()
+			return
+		var blocked_ent := sim.HasEntityAt(_inspector_cell, _inspector_layer)
+		var blocked_up := (_inspector_layer + 1 < sim.grid.max_layers) and (sim.DeckAt(_inspector_cell, _inspector_layer + 1) != null)
+		var dk_removable := not blocked_ent and not blocked_up
+		_ins_name.text = "%s [L%d]" % [String(dk.def.get("name", dk.type_id)), dk.layer]
+		_ins_role.text = String(dk.def.get("role", "高架承重机架"))
+		var dstats := "层高 L%d（离地 %.2fm） · 承重台面 · 下方仍可布置顶升机与传送带" % [dk.layer, sim.grid.LayerY(dk.layer)]
+		if blocked_ent:
+			dstats += "\n状态：台面上有造物，先拆上层建筑才可拆机架。"
+		elif blocked_up:
+			dstats += "\n状态：正上方有 L%d 机架，需从顶层往下拆。" % (dk.layer + 1)
+		else:
+			dstats += "\n状态：台面空闲，可切至 L%d 直接建造任意鬼/机关/传送带。" % dk.layer
+		_ins_stats.text = dstats
+		_ins_hint.text = "「%s」" % String(dk.def.get("proverb", "叠一层钢架，就多一层鬼工。"))
+		_ins_rotate.visible = false
+		_ins_eject.visible = false
+		_ins_remove.disabled = not dk_removable
+		_ins_remove.text = "先拆上方造物" if not dk_removable else "拆除机架 (Del) 退 %d/%d" % [
+			int(floor(float(dk.cost) * sim.config.salvage_ratio + 0.0001)), dk.cost,
+		]
+		_ins_remove.visible = true
 		return
 	var kind := String(entry.get("kind", ""))
 	var id := int(entry.get("id", -1))
+	var layer_badge := (" [L%d]" % _inspector_layer) if _inspector_layer > 0 else ""
 	var name := ""
 	var role := ""
 	var stats := ""
@@ -961,7 +1036,7 @@ func _refresh_inspector() -> void:
 			cost = g.cost
 			can_rotate = true
 			if _is_mystery_ghost(g.type_id):
-				name = "未知怪机器 · ？？？"
+				name = "未知怪机器 · ？？？" + layer_badge
 				role = "规律待破译 · 试机中亲手触发它"
 				stats = "朝向 %s · 当前倾角 %.2f · 角速度 %.2f · 接触支撑 %d\n\n观察线索：\n%s" % [
 					_facing_label(g.facing), g.angle, g.angular_velocity, g.last_contacts,
@@ -969,7 +1044,7 @@ func _refresh_inspector() -> void:
 				]
 				hint = "「在试机阶段零压力试验：改变推力方向、邻鬼摆位或脉冲覆盖，一旦触发便会破译全部规律。」"
 			else:
-				name = String(g.def.get("name", g.type_id))
+				name = String(g.def.get("name", g.type_id)) + layer_badge
 				role = String(g.def.get("role", ""))
 				var state := "立正" if g.standing else "翘脚"
 				if g.IsTopple():
@@ -986,6 +1061,8 @@ func _refresh_inspector() -> void:
 					g.charges_per_pulse, g.charge_amount, state,
 				]
 				var buffs: Array = []
+				if g.layer > 0:
+					buffs.append("L%d 高层俯射 +%d%%" % [g.layer, int(round(float(g.layer) * g.elevation_range_bonus * 100.0))])
 				if g.period_override > 0.0:
 					buffs.append("节拍=%.1fs" % g.period_override)
 				if g.amp_mult > 1.01:
@@ -993,13 +1070,14 @@ func _refresh_inspector() -> void:
 				if g.range_mult > 1.01:
 					buffs.append("射程×%.2f" % g.range_mult)
 				if not buffs.is_empty():
-					stats += "\n机关增益：" + " · ".join(buffs)
+					stats += "\n增益：" + " · ".join(buffs)
 				if g.IsMultiContact():
-					stats += "\n当前支撑：%d / %d（机关或撑鬼均可）" % [g.last_contacts, g.contacts_required]
+					stats += "\n当前支撑：%d / %d（同层机关/撑鬼或正下方顶升机均可）" % [g.last_contacts, g.contacts_required]
 				if g.IsRelay():
 					stats += "\n被脉冲扫到后 %.2fs 再发一次 · 冷却 %.2fs" % [g.relay_delay, g.relay_cooldown_time]
 				if g.IsTopple():
-					stats += "\n角度 ≥ %.2f 时倒下砸邻格 · 冲量 %.1f · 砸完回弹" % [g.topple_angle, g.strike_torque]
+					var drop_note := "（若邻格悬空则高空俯砸 L%d，×%.2f 重击！）" % [g.layer - 1, sim.config.vertical_strike_bonus] if g.layer > 0 else ""
+					stats += "\n角度 ≥ %.2f 时倒下砸邻格 · 冲量 %.1f%s" % [g.topple_angle, g.strike_torque, drop_note]
 				if g.IsBrace():
 					stats += "\n最多撑 %d 只 · 每撑一只多受 %.1f 倾覆力矩 · 当前 %d 只" % [g.support_capacity, g.support_weight, g.support_load]
 				if g.IsOscillate():
@@ -1012,18 +1090,20 @@ func _refresh_inspector() -> void:
 			if m == null:
 				HideInspector()
 				return
-			name = String(m.def.get("name", m.type_id))
+			name = String(m.def.get("name", m.type_id)) + layer_badge
 			role = String(m.def.get("role", ""))
 			cost = m.cost
-			can_rotate = not m.ModifiesGhosts()
-			var eff: String = String({"push": "顶脚 / 推身", "crank": "沿线段同时顶多只", "tune": "改写鬼的周期", "amp": "放大脉冲振幅", "reach": "延长脉冲射程"}.get(m.effect, m.effect))
-			stats = "作用：%s · 朝向 %s · 每 %.1fs 耗 %.0f 鬼能\n" % [eff, _facing_label(m.facing), m.push_period, m.energy_per_push]
-			if m.effect == "tune":
-				stats += "把半径 %.1f 格内的鬼改成 %.2fs 周期" % [m.effect_radius, m.target_period]
+			can_rotate = not m.ModifiesGhosts() and not m.IsVerticalLift()
+			var eff: String = String({"push": "顶脚 / 推身", "crank": "沿线段同时顶多只", "lift": "垂直穿过机架顶升上层鬼", "tune": "改写鬼的周期", "amp": "放大脉冲振幅", "reach": "延长脉冲射程"}.get(m.effect, m.effect))
+			stats = "作用：%s · 朝向 %s · 每 %.1fs 耗 %.0f 鬼能\n" % [eff, ("向上 L%d" % (m.layer + 1)) if m.IsVerticalLift() else _facing_label(m.facing), m.push_period, m.energy_per_push]
+			if m.effect == "lift":
+				stats += "力矩 %.1f · 直接顶正正上方 (%d,%d,L%d) 的鬼（计入多点支撑）" % [m.push_torque, m.cell.x, m.cell.y, m.layer + 1]
+			elif m.effect == "tune":
+				stats += "把 3D 半径 %.1f 格内的鬼改成 %.2fs 周期" % [m.effect_radius, m.target_period]
 			elif m.effect == "amp":
-				stats += "半径 %.1f 格内振幅 ×%.2f（封顶 ×%.1f）" % [m.effect_radius, m.amplitude_mult, sim.config.effect_amp_cap]
+				stats += "3D 半径 %.1f 格内振幅 ×%.2f（封顶 ×%.1f）" % [m.effect_radius, m.amplitude_mult, sim.config.effect_amp_cap]
 			elif m.effect == "reach":
-				stats += "半径 %.1f 格内射程 ×%.2f（封顶 ×%.1f）" % [m.effect_radius, m.range_mult, sim.config.effect_range_cap]
+				stats += "3D 半径 %.1f 格内射程 ×%.2f（封顶 ×%.1f）" % [m.effect_radius, m.range_mult, sim.config.effect_range_cap]
 			else:
 				stats += "力矩 %.1f · 判定半径 %.2f · 伸出 %.1f 格" % [m.push_torque, m.head_radius, m.reach]
 			stats += "\n插槽：%s" % _slot_text(m)
@@ -1033,10 +1113,10 @@ func _refresh_inspector() -> void:
 			if c == null:
 				HideInspector()
 				return
-			name = String(c.def.get("name", c.type_id))
+			name = String(c.def.get("name", c.type_id)) + layer_badge
 			role = "鬼能容器"
 			cost = c.cost
-			var where := "地上"
+			var where := "台面上" if c.layer > 0 else "地上"
 			if c.slotted_in >= 0:
 				where = "机关槽里"
 			elif c.ride_belt >= 0:
@@ -1053,14 +1133,20 @@ func _refresh_inspector() -> void:
 			if b == null:
 				HideInspector()
 				return
-			name = String(b.def.get("name", b.type_id))
-			role = "物流 · 单向搬运"
+			name = String(b.def.get("name", b.type_id)) + layer_badge
+			role = "物流 · 垂直升降梯" if b.IsElevator() else "物流 · 单向搬运"
 			cost = b.cost
-			can_rotate = true
+			can_rotate = not b.IsElevator()
 			var front := "空" if b.items.is_empty() else "有货"
-			stats = "朝向 %s · %.1f 格/秒 · 容量 %d\n带面：%d / %d 颗（%s）　·　理论吞吐 ≈ %.1f 颗/秒" % [
-				_facing_label(b.facing), b.speed, b.capacity, b.items.size(), b.capacity, front, b.speed,
-			]
+			if b.IsElevator():
+				stats = "垂直向上 → L%d · %.1f 格/秒 · 容量 %d\n梯内：%d / %d 颗（%s） · 自动送进上方带子/机关/机架" % [
+					b.layer + 1, b.speed, b.capacity, b.items.size(), b.capacity, front,
+				]
+			else:
+				var drop_tip := " · 悬边自动重力直落低层" if b.layer > 0 else ""
+				stats = "朝向 %s · %.1f 格/秒 · 容量 %d%s\n带面：%d / %d 颗（%s）　·　理论吞吐 ≈ %.1f 颗/秒" % [
+					_facing_label(b.facing), b.speed, b.capacity, drop_tip, b.items.size(), b.capacity, front, b.speed,
+				]
 			can_eject = not b.items.is_empty()
 			hint = "「%s」" % String(b.def.get("proverb", ""))
 		Sim.KIND_SWAPPER:
@@ -1068,11 +1154,11 @@ func _refresh_inspector() -> void:
 			if s == null:
 				HideInspector()
 				return
-			name = String(s.def.get("name", s.type_id))
-			role = "物流 · " + ("带面 / 机关 / 地面" if s.source == "belt" else "自动换晶")
+			name = String(s.def.get("name", s.type_id)) + layer_badge
+			role = "物流 · " + ("带面 / 机关 / 地面（跨±1层）" if s.source == "belt" else "自动换晶（跨±1层）")
 			cost = s.cost
 			can_rotate = s.source == "belt"
-			stats = "每 %.1fs 一次动作 · 每次抽 %.0f 鬼能\n机关半径 %.1f · 地面 %.1f · 带面 %.1f" % [
+			stats = "每 %.1fs 一次动作 · 每次抽 %.0f 鬼能\n机关半径 %.1f · 地面 %.1f · 带面 %.1f（可照看上下相邻层）" % [
 				s.swap_period, s.drain, s.service_radius, s.crystal_radius, s.belt_radius,
 			]
 			if s.source == "belt":
@@ -1136,6 +1222,8 @@ func _stats_line(kind: String, def: Dictionary) -> String:
 			var line2 := "每 %.1fs 耗 %.0f 鬼能" % [float(def.get("push_period", 2.0)), float(def.get("energy_per_push", 1.0))]
 			if eff == "push" or eff == "crank":
 				line2 += " · 力矩 %.1f · 判定 %.2f" % [float(def.get("force", 8.0)) * float(def.get("lever", 0.45)), float(def.get("head_radius", 0.22))]
+			elif eff == "lift":
+				line2 += " · 垂直顶升上层鬼 · 力矩 %.1f" % (float(def.get("force", 13.0)) * float(def.get("lever", 0.48)))
 			elif eff == "tune":
 				line2 += " · 把 %.2fs 周期给半径 %.1f 的鬼" % [float(def.get("target_period", 2.0)), float(def.get("effect_radius", 5.0))]
 			elif eff == "amp":
@@ -1143,8 +1231,12 @@ func _stats_line(kind: String, def: Dictionary) -> String:
 			elif eff == "reach":
 				line2 += " · 半径 %.1f 射程 ×%.2f" % [float(def.get("effect_radius", 5.0)), float(def.get("range_mult", 1.5))]
 			return line2
+		"deck":
+			return "高架承重平台 · 叠建 L1/L2 立体机关 · 不阻塞底层物流"
 		"belt":
-			return "%.1f 格/秒 · 容量 %d · 单向 · 按住拖可连铺" % [float(def.get("speed", 1.0)), int(def.get("capacity", 1))]
+			if int(def.get("vertical", 0)) > 0:
+				return "垂直升降 · %.1f 格/秒 · 容量 %d · 将鬼晶直送高一层" % [float(def.get("speed", 1.2)), int(def.get("capacity", 1))]
+			return "%.1f 格/秒 · 容量 %d · 单向 · 高空悬边自动重力直落" % [float(def.get("speed", 1.0)), int(def.get("capacity", 1))]
 		"swapper":
 			var src := String(def.get("source", "ground"))
 			var line3 := "每 %.1fs 一次 · 抽 %.0f" % [float(def.get("swap_period", 2.5)), float(def.get("drain", 1.0))]
@@ -1176,19 +1268,24 @@ func _build_top_bar() -> void:
 	_root.add_child(bar)
 
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 18)
+	row.add_theme_constant_override("separation", 10)
 	bar.add_child(row)
 
 	var title_box := VBoxContainer.new()
 	title_box.add_theme_constant_override("separation", 2)
+	title_box.custom_minimum_size = Vector2(215, 0)
 	var title_text := String(sim.level.get("name", "鬼工厂"))
 	var sub_text := String(sim.level.get("subtitle", "魅从四面来 · 守住中央"))
 	var mod: Dictionary = sim.level.get("active_modifier", {})
 	if not mod.is_empty():
 		title_text += " · " + String(mod.get("name", ""))
 		sub_text = String(mod.get("desc", "")) + " · " + sub_text
-	_title_label = _display_label(title_text, 21, Palette.TEXT)
-	_sub_label = _label(sub_text, 12, Palette.MUTED)
+	_title_label = _display_label(title_text, 20, Palette.TEXT)
+	_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_title_label.custom_minimum_size = Vector2(215, 0)
+	_sub_label = _label(sub_text, 11, Palette.MUTED)
+	_sub_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_sub_label.custom_minimum_size = Vector2(215, 0)
 	_obj_label = _label("目标：守住 %d 波 · 漏 %d 只判负" % [sim.waves.defs.size(), sim.max_breaches], 11, Palette.WARN)
 	title_box.add_child(_title_label)
 	title_box.add_child(_sub_label)
@@ -1196,23 +1293,26 @@ func _build_top_bar() -> void:
 	row.add_child(title_box)
 	row.add_child(_spacer())
 
-	_wave_value = _mono_label("1 / 4", 18, Palette.TEXT)
-	_countdown_value = _mono_label("30 秒", 18, Palette.TEXT)
-	_budget_value = _mono_label("80", 19, Palette.ACCENT)
-	_territory_value = _mono_label("13×13", 18, Palette.TEXT)
-	_outlaw_value = _mono_label("0", 18, Palette.TEXT)
-	_pressure_value = _mono_label("+0", 18, Palette.MUTED)
+	_wave_value = _mono_label("1 / 4", 17, Palette.TEXT)
+	_countdown_value = _mono_label("30 秒", 17, Palette.TEXT)
+	_budget_value = _mono_label("80", 18, Palette.ACCENT)
+	_territory_value = _mono_label("13×13", 17, Palette.TEXT)
+	_outlaw_value = _mono_label("0", 17, Palette.TEXT)
+	_pressure_value = _mono_label("+0", 17, Palette.MUTED)
 	row.add_child(_stat_box("波次", _wave_value))
 	row.add_child(_vline())
 
 	var cd_wrap := HBoxContainer.new()
-	cd_wrap.add_theme_constant_override("separation", 8)
-	cd_wrap.add_child(_stat_box("下一波", _countdown_value))
+	cd_wrap.add_theme_constant_override("separation", 6)
+	_wave_cd_box = _stat_box("下一波", _countdown_value)
+	_wave_cd_box.mouse_filter = Control.MOUSE_FILTER_PASS
+	_wave_cd_box.tooltip_text = "悬停查看下一波来向与威胁"
+	cd_wrap.add_child(_wave_cd_box)
 	_skip_prep_button = Button.new()
 	_skip_prep_button.text = "开波 (F)"
 	_skip_prep_button.tooltip_text = "跳过准备倒计时 / 结束试机，立刻开启本波（快捷键 F）"
 	_skip_prep_button.focus_mode = Control.FOCUS_NONE
-	_skip_prep_button.custom_minimum_size = Vector2(74, 34)
+	_skip_prep_button.custom_minimum_size = Vector2(68, 34)
 	_skip_prep_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_skip_prep_button.add_theme_font_size_override("font_size", 12)
 	_skip_prep_button.pressed.connect(func(): SkipPrepRequested.emit())
@@ -1224,7 +1324,7 @@ func _build_top_bar() -> void:
 	_hold_prep_button.tooltip_text = "暂停波次倒计时，保持物理与自动化实时运转以便安心调机"
 	_hold_prep_button.toggle_mode = true
 	_hold_prep_button.focus_mode = Control.FOCUS_NONE
-	_hold_prep_button.custom_minimum_size = Vector2(76, 34)
+	_hold_prep_button.custom_minimum_size = Vector2(72, 34)
 	_hold_prep_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_hold_prep_button.add_theme_font_size_override("font_size", 11)
 	_hold_prep_button.visible = false
@@ -1248,7 +1348,7 @@ func _build_top_bar() -> void:
 	row.add_child(_spacer())
 
 	var btn_row := HBoxContainer.new()
-	btn_row.add_theme_constant_override("separation", 7)
+	btn_row.add_theme_constant_override("separation", 5)
 	row.add_child(btn_row)
 
 	_speed_button = Button.new()
@@ -1256,8 +1356,8 @@ func _build_top_bar() -> void:
 	_speed_button.tooltip_text = "切换 1× / 2× 模拟速度（快捷键 C）"
 	_speed_button.toggle_mode = true
 	_speed_button.focus_mode = Control.FOCUS_NONE
-	_speed_button.custom_minimum_size = Vector2(74, 38)
-	_speed_button.add_theme_font_size_override("font_size", 13)
+	_speed_button.custom_minimum_size = Vector2(64, 36)
+	_speed_button.add_theme_font_size_override("font_size", 12)
 	_speed_button.pressed.connect(func(): SpeedToggleRequested.emit())
 	UiMotion.AttachButtonJuice(_speed_button)
 	btn_row.add_child(_speed_button)
@@ -1265,8 +1365,8 @@ func _build_top_bar() -> void:
 	_pause_button = Button.new()
 	_pause_button.text = "暂停 (P)"
 	_pause_button.focus_mode = Control.FOCUS_NONE
-	_pause_button.custom_minimum_size = Vector2(106, 38)
-	_pause_button.add_theme_font_size_override("font_size", 13)
+	_pause_button.custom_minimum_size = Vector2(88, 36)
+	_pause_button.add_theme_font_size_override("font_size", 12)
 	_pause_button.pressed.connect(func(): PauseRequested.emit())
 	UiMotion.AttachButtonJuice(_pause_button)
 	btn_row.add_child(_pause_button)
@@ -1275,8 +1375,8 @@ func _build_top_bar() -> void:
 	_plan_button.text = "全景 (G)"
 	_plan_button.tooltip_text = "切换第一人称 / 俯视布局（快捷键 Tab / G）"
 	_plan_button.focus_mode = Control.FOCUS_NONE
-	_plan_button.custom_minimum_size = Vector2(88, 38)
-	_plan_button.add_theme_font_size_override("font_size", 13)
+	_plan_button.custom_minimum_size = Vector2(78, 36)
+	_plan_button.add_theme_font_size_override("font_size", 12)
 	_plan_button.visible = false
 	_plan_button.pressed.connect(func(): PlanModeRequested.emit())
 	btn_row.add_child(_plan_button)
@@ -1285,8 +1385,8 @@ func _build_top_bar() -> void:
 	_view_button.text = "俯视布局 (Tab)"
 	_view_button.tooltip_text = "在「第一人称近距观察」与「上帝俯视全局布局」之间切换（Tab / G）"
 	_view_button.focus_mode = Control.FOCUS_NONE
-	_view_button.custom_minimum_size = Vector2(126, 38)
-	_view_button.add_theme_font_size_override("font_size", 13)
+	_view_button.custom_minimum_size = Vector2(110, 36)
+	_view_button.add_theme_font_size_override("font_size", 12)
 	_view_button.pressed.connect(func(): EyeModeRequested.emit())
 	UiMotion.AttachButtonJuice(_view_button)
 	btn_row.add_child(_view_button)
@@ -1295,8 +1395,8 @@ func _build_top_bar() -> void:
 	journal.text = "手记 (J)"
 	journal.tooltip_text = "打开工场手记与图鉴（J）"
 	journal.focus_mode = Control.FOCUS_NONE
-	journal.custom_minimum_size = Vector2(78, 38)
-	journal.add_theme_font_size_override("font_size", 13)
+	journal.custom_minimum_size = Vector2(68, 36)
+	journal.add_theme_font_size_override("font_size", 12)
 	journal.pressed.connect(func(): ToggleCodex())
 	UiMotion.AttachButtonJuice(journal)
 	btn_row.add_child(journal)
@@ -1305,8 +1405,8 @@ func _build_top_bar() -> void:
 	_tut_top_btn.text = "✦ 教程"
 	_tut_top_btn.tooltip_text = "打开 / 重播详尽的新手实战教程"
 	_tut_top_btn.focus_mode = Control.FOCUS_NONE
-	_tut_top_btn.custom_minimum_size = Vector2(72, 38)
-	_tut_top_btn.add_theme_font_size_override("font_size", 13)
+	_tut_top_btn.custom_minimum_size = Vector2(64, 36)
+	_tut_top_btn.add_theme_font_size_override("font_size", 12)
 	_tut_top_btn.add_theme_color_override("font_color", Palette.WARN)
 	_tut_top_btn.pressed.connect(func(): TutorialReplayRequested.emit())
 	UiMotion.AttachButtonJuice(_tut_top_btn)
@@ -1316,8 +1416,8 @@ func _build_top_bar() -> void:
 	_debug_top_btn.text = "DBG"
 	_debug_top_btn.tooltip_text = "开关 Debug 调试控制台（快捷键 F1 或 ` ）"
 	_debug_top_btn.focus_mode = Control.FOCUS_NONE
-	_debug_top_btn.custom_minimum_size = Vector2(54, 38)
-	_debug_top_btn.add_theme_font_size_override("font_size", 12)
+	_debug_top_btn.custom_minimum_size = Vector2(46, 36)
+	_debug_top_btn.add_theme_font_size_override("font_size", 11)
 	_debug_top_btn.add_theme_color_override("font_color", DebugPanel.ACCENT.lightened(0.15))
 	_debug_top_btn.pressed.connect(func(): DebugToggleRequested.emit())
 	UiMotion.AttachButtonJuice(_debug_top_btn)
@@ -1327,8 +1427,8 @@ func _build_top_bar() -> void:
 	menu_btn.text = "菜单"
 	menu_btn.tooltip_text = "设置、帮助、重开与返回选夜（Esc）"
 	menu_btn.focus_mode = Control.FOCUS_NONE
-	menu_btn.custom_minimum_size = Vector2(64, 38)
-	menu_btn.add_theme_font_size_override("font_size", 13)
+	menu_btn.custom_minimum_size = Vector2(54, 36)
+	menu_btn.add_theme_font_size_override("font_size", 12)
 	menu_btn.pressed.connect(func(): ToggleMenu())
 	UiMotion.AttachButtonJuice(menu_btn)
 	btn_row.add_child(menu_btn)
@@ -1363,6 +1463,7 @@ func _build_right_panel() -> void:
 	var panel := _panel()
 	_right_panel = panel
 	_place(panel, 1, 0, 1, 1, -258, 86, -16, -142)
+	panel.visible = false
 	_root.add_child(panel)
 
 	var col := VBoxContainer.new()
@@ -1453,7 +1554,7 @@ func _build_hint() -> void:
 	sb.content_margin_top = 5
 	sb.content_margin_bottom = 5
 	panel.add_theme_stylebox_override("panel", sb)
-	_place(panel, 0, 1, 1, 1, 312, -178, -274, -140)
+	_place(panel, 0, 1, 1, 1, 312, -178, -16, -140)
 	_root.add_child(panel)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
@@ -1466,7 +1567,7 @@ func _build_hint() -> void:
 	_hint_label.max_lines_visible = 2
 	_hint_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(_hint_label)
-	var tip := _label("R 旋转 · F 开波 · P 暂停 · H 帮助", 11, Palette.MUTED)
+	var tip := _label("[ / ] 切楼层 · Z 层切 · T 机架 · R 旋转 · F 开波 · H 帮助", 11, Palette.MUTED)
 	tip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(tip)
 
@@ -1573,16 +1674,19 @@ func _build_inspector() -> void:
 
 	_ins_role = _label("", 12, Palette.ACCENT)
 	_ins_role.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ins_role.custom_minimum_size = Vector2(356.0, 0.0)
 	col.add_child(_ins_role)
 
 	col.add_child(_hline())
 	_ins_stats = _label("", 13, Palette.TEXT)
 	_ins_stats.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ins_stats.custom_minimum_size = Vector2(356.0, 0.0)
 	col.add_child(_ins_stats)
 	col.add_child(_spacer())
 
 	_ins_hint = _label("", 12, Palette.MUTED)
 	_ins_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ins_hint.custom_minimum_size = Vector2(356.0, 0.0)
 	col.add_child(_ins_hint)
 
 	var row := HBoxContainer.new()
@@ -1619,7 +1723,7 @@ func _build_inspector() -> void:
 	_ins_eject.pressed.connect(func():
 		if _inspector_cell.x < 0:
 			return
-		var e := sim.CellEntity(_inspector_cell)
+		var e := sim.CellEntity(_inspector_cell, _inspector_layer)
 		if String(e.get("kind", "")) == Sim.KIND_BELT:
 			BeltPickRequested.emit(_inspector_cell)
 		else:
@@ -1640,7 +1744,7 @@ func _build_eye_bar() -> void:
 	sb.content_margin_top = 4
 	sb.content_margin_bottom = 4
 	_eye_bar.add_theme_stylebox_override("panel", sb)
-	_place(_eye_bar, 1, 1, 1, 1, -720, -214, -274, -184)
+	_place(_eye_bar, 1, 1, 1, 1, -476, -214, -16, -184)
 	_eye_bar.visible = false
 	_root.add_child(_eye_bar)
 	var row := HBoxContainer.new()
@@ -1657,6 +1761,106 @@ func _build_eye_bar() -> void:
 	back.add_theme_font_size_override("font_size", 11)
 	back.pressed.connect(func(): EyeModeRequested.emit())
 	row.add_child(back)
+
+
+func _build_layer_bar() -> void:
+	_layer_bar = PanelContainer.new()
+	_layer_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.028, 0.050, 0.076, 0.92)
+	sb.border_color = Color(0.28, 0.58, 0.72, 0.85)
+	sb.set_border_width_all(1)
+	sb.border_width_left = 3
+	sb.set_corner_radius_all(8)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 8
+	sb.content_margin_top = 4
+	sb.content_margin_bottom = 4
+	sb.shadow_color = Color(0, 0, 0, 0.36)
+	sb.shadow_size = 6
+	_layer_bar.add_theme_stylebox_override("panel", sb)
+	_place(_layer_bar, 1, 1, 1, 1, -342, -216, -16, -182)
+	_layer_bar.visible = false
+	_root.add_child(_layer_bar)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 5)
+	_layer_bar.add_child(row)
+
+	var cap := _label("楼层", 11, Color(0.55, 0.84, 0.96), true)
+	cap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(cap)
+
+	_layer_buttons.clear()
+	var names := ["L0 地面", "L1 二层", "L2 三层"]
+	for i in 3:
+		var btn := Button.new()
+		btn.text = names[i]
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.custom_minimum_size = Vector2(56, 24)
+		btn.add_theme_font_size_override("font_size", 11)
+		btn.tooltip_text = "切换 Z 轴施工楼层至 %s（快捷键 [ / ] 或 PageUp / PageDown）" % names[i]
+		var idx := i
+		btn.pressed.connect(func(): LayerSelected.emit(idx))
+		row.add_child(btn)
+		_layer_buttons.append(btn)
+
+	_layer_slice_btn = Button.new()
+	_layer_slice_btn.text = "透视(Z)"
+	_layer_slice_btn.toggle_mode = true
+	_layer_slice_btn.focus_mode = Control.FOCUS_NONE
+	_layer_slice_btn.custom_minimum_size = Vector2(58, 24)
+	_layer_slice_btn.add_theme_font_size_override("font_size", 11)
+	_layer_slice_btn.tooltip_text = "隐藏当前施工层以上的楼层，方便查看底层物流与顶升机（快捷键 Z）"
+	_layer_slice_btn.pressed.connect(func(): LayerSliceToggled.emit())
+	row.add_child(_layer_slice_btn)
+
+
+func _refresh_layer_bar() -> void:
+	if _layer_bar == null:
+		return
+	var show_bar := _max_layers > 1 and not IsIntroVisible()
+	_layer_bar.visible = show_bar
+	if not show_bar:
+		return
+	# 第一人称下自动上移避开右下角第一人称提示条
+	if _eye_mode:
+		_layer_bar.offset_top = -254.0
+		_layer_bar.offset_bottom = -220.0
+	else:
+		_layer_bar.offset_top = -216.0
+		_layer_bar.offset_bottom = -182.0
+	for i in _layer_buttons.size():
+		var btn: Button = _layer_buttons[i]
+		btn.visible = i < _max_layers
+		var on := i == _active_layer
+		var bsb := StyleBoxFlat.new()
+		bsb.bg_color = Color(0.10, 0.34, 0.42, 0.96) if on else Color(0.05, 0.08, 0.12, 0.85)
+		bsb.border_color = Palette.ACCENT if on else Color(0.20, 0.34, 0.44, 0.55)
+		bsb.set_border_width_all(1)
+		bsb.set_corner_radius_all(5)
+		bsb.content_margin_left = 5
+		bsb.content_margin_right = 5
+		bsb.content_margin_top = 1
+		bsb.content_margin_bottom = 1
+		btn.add_theme_stylebox_override("normal", bsb)
+		btn.add_theme_stylebox_override("hover", bsb)
+		btn.add_theme_color_override("font_color", Color.WHITE if on else Palette.MUTED)
+	if _layer_slice_btn != null:
+		_layer_slice_btn.set_pressed_no_signal(_layer_slice)
+		var ssb := StyleBoxFlat.new()
+		ssb.bg_color = Color(0.32, 0.22, 0.08, 0.96) if _layer_slice else Color(0.05, 0.08, 0.12, 0.85)
+		ssb.border_color = Palette.WARN if _layer_slice else Color(0.20, 0.34, 0.44, 0.55)
+		ssb.set_border_width_all(1)
+		ssb.set_corner_radius_all(5)
+		ssb.content_margin_left = 5
+		ssb.content_margin_right = 5
+		ssb.content_margin_top = 1
+		ssb.content_margin_bottom = 1
+		_layer_slice_btn.add_theme_stylebox_override("normal", ssb)
+		_layer_slice_btn.add_theme_stylebox_override("hover", ssb)
+		_layer_slice_btn.add_theme_stylebox_override("pressed", ssb)
+		_layer_slice_btn.add_theme_color_override("font_color", Palette.WARN.lightened(0.2) if _layer_slice else Palette.MUTED)
 
 
 func _build_reticle() -> void:
@@ -1728,6 +1932,7 @@ func _build_gaze_panel() -> void:
 
 	_gaze_body = _label("", 12, Palette.TEXT)
 	_gaze_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_gaze_body.custom_minimum_size = Vector2(320.0, 0.0)
 	_gaze_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	col.add_child(_gaze_body)
 
@@ -1745,7 +1950,7 @@ func _refresh_gaze() -> void:
 		if _reticle_tag != null:
 			_reticle_tag.visible = false
 		return
-	var entry := sim.CellEntity(_gaze_cell) if _gaze_cell.x >= 0 else {}
+	var entry := sim.CellEntity(_gaze_cell, _gaze_layer) if _gaze_cell.x >= 0 else {}
 	var has_target := not entry.is_empty()
 	var tick_col := Color(Palette.ACCENT.r, Palette.ACCENT.g, Palette.ACCENT.b, 0.72) if has_target else Color(0.75, 0.88, 0.94, 0.28)
 	for tick in _reticle_ticks:
@@ -1759,6 +1964,7 @@ func _refresh_gaze() -> void:
 
 	var kind := String(entry.get("kind", ""))
 	var eid := int(entry.get("id", -1))
+	var g_lbadge := (" [L%d]" % _gaze_layer) if _gaze_layer > 0 else ""
 	match kind:
 		Sim.KIND_GHOST:
 			var g: SimGhost = sim.ghosts.get(eid)
@@ -1766,7 +1972,7 @@ func _refresh_gaze() -> void:
 				_gaze_panel.visible = false
 				return
 			if _is_mystery_ghost(g.type_id):
-				_gaze_title.text = "未知怪机器 · ？？？"
+				_gaze_title.text = "未知怪机器 · ？？？" + g_lbadge
 				_gaze_badge.text = "待破译"
 				_gaze_badge.add_theme_color_override("font_color", Palette.WARN)
 				_gaze_body.text = "倾角 %.2f · 角速度 %.2f · 支撑 %d\n%s" % [
@@ -1774,7 +1980,7 @@ func _refresh_gaze() -> void:
 				]
 				_gaze_foot.text = "[左键] 锁定详情 · [R] 旋转朝向 · 绿球=脚 / 橙环=身"
 			else:
-				_gaze_title.text = String(g.def.get("name", g.type_id))
+				_gaze_title.text = String(g.def.get("name", g.type_id)) + g_lbadge
 				var st := "✓ 立正脉冲中" if g.standing else "翘脚待顶"
 				var scol := Palette.ACCENT if g.standing else Palette.MUTED
 				if g.IsTopple():
@@ -1806,10 +2012,10 @@ func _refresh_gaze() -> void:
 			if m == null:
 				_gaze_panel.visible = false
 				return
-			_gaze_title.text = String(m.def.get("name", m.type_id))
+			_gaze_title.text = String(m.def.get("name", m.type_id)) + g_lbadge
 			_gaze_badge.text = "● 发力中" if m.pushing else "○ 缺电停摆"
 			_gaze_badge.add_theme_color_override("font_color", Palette.ACCENT if m.pushing else Palette.WARN)
-			var pv := sim.PreviewPlacement(Sim.KIND_MECH, m.type_id, m.cell, m.facing)
+			var pv := sim.PreviewPlacement(Sim.KIND_MECH, m.type_id, m.cell, m.facing, m.layer)
 			var diag := String(pv.get("summary", ""))
 			_gaze_body.text = "作用诊断：%s\n插槽：%s" % [diag, _slot_text(m)]
 			_gaze_foot.text = "[左键] 选中 / 插换鬼晶 · [右键] 取晶 · [R] 旋转"
@@ -1818,7 +2024,7 @@ func _refresh_gaze() -> void:
 			if c == null:
 				_gaze_panel.visible = false
 				return
-			_gaze_title.text = String(c.def.get("name", c.type_id))
+			_gaze_title.text = String(c.def.get("name", c.type_id)) + g_lbadge
 			_gaze_badge.text = "%.0f / %.0f" % [c.charge, c.capacity]
 			_gaze_badge.add_theme_color_override("font_color", Palette.CRYSTAL if c.charge >= 1.0 else Palette.MUTED)
 			_gaze_body.text = "可供机关发力 %.0f 次 · 靠近立正鬼会自动充能。" % floor(c.charge)
@@ -1828,8 +2034,8 @@ func _refresh_gaze() -> void:
 			if b == null:
 				_gaze_panel.visible = false
 				return
-			_gaze_title.text = String(b.def.get("name", b.type_id))
-			_gaze_badge.text = "朝向 " + _facing_label(b.facing)
+			_gaze_title.text = String(b.def.get("name", b.type_id)) + g_lbadge
+			_gaze_badge.text = ("升运 → L%d" % (b.layer + 1)) if b.IsElevator() else ("朝向 " + _facing_label(b.facing))
 			_gaze_badge.add_theme_color_override("font_color", Palette.ACCENT)
 			_gaze_body.text = "速度 %.1f 格/秒 · 带面 %d / %d 颗鬼晶" % [b.speed, b.items.size(), b.capacity]
 			_gaze_foot.text = "[左键] 选中 / 放晶 · [右键] 拿带面晶 · [R] 旋转"
@@ -1838,10 +2044,10 @@ func _refresh_gaze() -> void:
 			if s == null:
 				_gaze_panel.visible = false
 				return
-			_gaze_title.text = String(s.def.get("name", s.type_id))
+			_gaze_title.text = String(s.def.get("name", s.type_id)) + g_lbadge
 			_gaze_badge.text = ("青箭来料 · " + _facing_label(s.facing)) if s.source == "belt" else "自动换晶"
 			_gaze_badge.add_theme_color_override("font_color", Palette.CRYSTAL)
-			_gaze_body.text = "每 %.1fs 换料一次 · 每次抽 %.0f 单位 · 照看半径 %.1f 格" % [s.swap_period, s.drain, s.service_radius]
+			_gaze_body.text = "每 %.1fs 换料一次 · 每次抽 %.0f 单位 · 照看半径 %.1f 格（跨±1层）" % [s.swap_period, s.drain, s.service_radius]
 			_gaze_foot.text = "[左键] 选中 · [R] 旋转方向 · [Del] 拆除"
 		_:
 			_gaze_panel.visible = false
@@ -1900,14 +2106,15 @@ func SetPlanMode(on: bool) -> void:
 	if _build_bar != null:
 		_build_bar.visible = not IsIntroVisible()
 	if _right_panel != null:
-		_right_panel.visible = not on and not IsIntroVisible()
+		_right_panel.visible = false
 	if _hint_panel != null:
 		_hint_panel.visible = not IsIntroVisible()
-		_hint_panel.offset_right = -16.0 if on else -274.0
+		_hint_panel.offset_right = -16.0
 	if not on:
 		_inspector.visible = _inspector_cell.x >= 0 and not IsIntroVisible()
 	elif _inspector_cell.x >= 0:
 		_inspector.visible = true
+	_refresh_layer_bar()
 
 
 func _build_lab_bar() -> void:
@@ -2005,9 +2212,9 @@ func _is_mystery_ghost(type_id: String) -> bool:
 	return featured.has(type_id) and not _codex.IsGhostDiscovered(type_id)
 
 
-## 首次破译一只怪机器规律时播放金色横幅与结论提示。
+## 首次破译一只怪机器规律时播放柔光闪屏与结论提示。
 func PlayDiscoveryBanner(ghost_name: String, summary: String) -> void:
-	_play_clear_fx("规律破译 · " + ghost_name)
+	_play_screen_flash(Color(1.0, 0.90, 0.52), 0.16, 0.38)
 	ShowToast("✦ 已破译「%s」：%s" % [ghost_name, summary])
 	UiMotion.ShimmerSweep(_toast_panel, Color(1.0, 0.85, 0.42, 0.55), 0.65)
 	if _inspector != null and _inspector.visible:
@@ -2095,10 +2302,10 @@ func ClearBuildHighlight() -> void:
 		tutorial_guide.ClearHighlight()
 
 
-## 新手教程全部通关时的醒目祝贺横幅。
+## 新手教程全部通关时的祝贺提示。
 func PlayTutorialCompleteBanner() -> void:
-	_play_clear_fx("✦ 新手教程完成！")
-	ShowToast("✦ 恭喜掌握鬼工厂核心玩法！继续守完本夜，探索更多怪机器吧！")
+	_play_screen_flash(Color(0.55, 0.98, 0.88), 0.20, 0.42)
+	ShowToast("✦ 新手教程完成！继续守完本夜，探索更多怪机器吧！")
 	UiMotion.ShimmerSweep(_toast_panel, Color(1.0, 0.85, 0.42, 0.60), 0.70)
 
 
@@ -2158,30 +2365,29 @@ func _build_clear_fx() -> void:
 	_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_flash)
 
-	_banner = _display_label("一拱全爆", 68, Palette.WARN)
+	# 保留隐藏节点兼容引用；战斗清场 / 共振绝不弹出文字横幅，只走纯视觉闪屏 + 3D 特效 + 镜头抖动。
+	_banner = _display_label("", 68, Palette.WARN)
 	_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_banner.add_theme_constant_override("outline_size", 12)
-	_banner.add_theme_color_override("font_outline_color", Color(0.08, 0.04, 0.02, 0.94))
 	_banner.modulate.a = 0.0
 	_banner.visible = false
 	_place(_banner, 0.0, 0.30, 1.0, 0.30, 0, 0, 0, 96)
 	_root.add_child(_banner)
 
 
-func _play_clear_fx(title: String = "一拱全爆") -> void:
-	_banner.text = title
-	_banner.visible = true
-	UiMotion.PopIn(_banner, 0.22, 0.86, 16.0)
-	if DisplayServer.get_name() != "headless":
-		var tw := create_tween()
-		tw.tween_interval(0.88)
-		tw.tween_property(_banner, "modulate:a", 0.0, 0.42)
-		tw.tween_callback(func(): _banner.visible = false)
+var _flash_tween: Tween = null
 
-	_flash.color = Color(1.0, 0.95, 0.8, 0.30)
+
+## 纯视觉全屏瞬间光晕（不弹文字横幅），配合 3D 冲击波与镜头震动呈现爆发手感。
+func _play_screen_flash(color: Color, alpha: float = 0.26, duration: float = 0.40) -> void:
+	if _flash == null:
+		return
+	if _flash_tween != null and is_instance_valid(_flash_tween):
+		_flash_tween.kill()
+		_flash_tween = null
+	_flash.color = Color(color.r, color.g, color.b, alpha)
 	if DisplayServer.get_name() != "headless":
-		var tw2 := create_tween()
-		tw2.tween_property(_flash, "color:a", 0.0, 0.45)
+		_flash_tween = create_tween()
+		_flash_tween.tween_property(_flash, "color:a", 0.0, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	else:
 		_flash.color.a = 0.0
 
@@ -2453,14 +2659,21 @@ func _build_intro() -> void:
 	_sel_diff_bar.add_theme_stylebox_override("background", pbg)
 	pbox.add_child(_sel_diff_bar)
 
-	# 宽敞的 2×2 关卡卡画廊（每张卡动态反映当前难度的生效预算、约束与独立通关记录）
+	# 可滚动的双列关卡卡画廊（适配 5 夜及未来更多夜幕，每张卡动态反映当前难度的生效预算与独立通关记录）
+	var sel_scroll := ScrollContainer.new()
+	sel_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sel_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	sel_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sel_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sel_wrap.add_child(sel_scroll)
+
 	_sel_grid = GridContainer.new()
 	_sel_grid.columns = 2
-	_sel_grid.add_theme_constant_override("h_separation", 16)
-	_sel_grid.add_theme_constant_override("v_separation", 16)
+	_sel_grid.add_theme_constant_override("h_separation", 14)
+	_sel_grid.add_theme_constant_override("v_separation", 14)
 	_sel_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_sel_grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	sel_wrap.add_child(_sel_grid)
+	sel_scroll.add_child(_sel_grid)
 
 	for level_id in GameData.LevelIds():
 		var id := String(level_id)
@@ -2530,7 +2743,7 @@ func _make_night_card(level_id: String) -> Panel:
 	var level := GameData.Level(level_id)
 	var level_name := String(level.get("name", level_id))
 	var card := Panel.new()
-	card.custom_minimum_size = Vector2(460, 176)
+	card.custom_minimum_size = Vector2(460, 154)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	card.add_theme_stylebox_override("panel", _card_style(false, false, Palette.ACCENT))
@@ -2714,6 +2927,8 @@ func _roman(n: int) -> String:
 			return "Ⅲ"
 		4:
 			return "Ⅳ"
+		5:
+			return "Ⅴ"
 	return str(n)
 
 
@@ -2751,6 +2966,7 @@ func _build_menu() -> void:
 	vrow.add_theme_constant_override("separation", 10)
 	vrow.add_child(_label("主音量", 14, Palette.TEXT))
 	_menu_vol_slider = HSlider.new()
+	_menu_vol_slider.focus_mode = Control.FOCUS_NONE
 	_menu_vol_slider.min_value = 0.0
 	_menu_vol_slider.max_value = 100.0
 	_menu_vol_slider.step = 5.0
@@ -2909,9 +3125,11 @@ func _build_help() -> void:
 	col.add_child(_display_label("玩法与操作", 24, Palette.TEXT))
 	var loop := _label("循环：机关顶鬼 → 鬼立正 → 脉冲 → 充能 / 伤害 → 再建造。金白色等高线即清场线，越线瞬杀一切魅。", 13, Palette.ACCENT)
 	loop.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	loop.custom_minimum_size = Vector2(640.0, 0.0)
 	col.add_child(loop)
 	var advanced := _label("联动与物流：倒下的鬼会砸邻格（锤→摆锤）；撑鬼可撑住锚鬼；按住传送带可连铺，装卸臂青箭来料、琥珀回程。", 12, Palette.WARN)
 	advanced.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	advanced.custom_minimum_size = Vector2(640.0, 0.0)
 	col.add_child(advanced)
 	col.add_child(_hline())
 	var rows := [
@@ -2920,6 +3138,7 @@ func _build_help() -> void:
 		["Space / Shift", "第一人称下 Space 升空、Shift 下降；俯视下空格暂停（P 键在任意视角暂停）"],
 		["右键", "第一人称按住右键流畅 360° 环视；短按右键取晶 / 取消建造或选择"],
 		["R / Delete", "R 旋转朝向（选中实体可原地免费旋转）；Delete 拆除返还 70% 预算"],
+		["[ / ] / Z / T", "切换 L0/L1/L2 立体施工层 · Z 一键层切透视底层 · T 搭龙门机架叠建多层机关"],
 		["F / C / Tab", "F 提前开波 · C 切换 1×/2× 倍速 · Tab / G 随时互切第一人称与上帝俯视"],
 		["1-9 B N 0", "快捷选中底部图纸卡 · WASD 走动/平移 · Q/E 转向/旋转 · 滚轮凑近/缩放 · Home 复位"],
 		["J / H / Esc", "J 打开工场手记 · H 打开本说明 · Esc 返回 / 打开工场菜单"],
@@ -2934,6 +3153,7 @@ func _build_help() -> void:
 		var desc := _label(row[1], 13, Palette.TEXT)
 		desc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc.custom_minimum_size = Vector2(510.0, 0.0)
 		line.add_child(desc)
 		col.add_child(line)
 	col.add_child(_spacer())
@@ -2971,7 +3191,8 @@ func _build_overlay() -> void:
 
 	var panel := _panel()
 	_overlay_panel = panel
-	_place(panel, 0.5, 0.5, 0.5, 0.5, -340, -235, 340, 235)
+	panel.custom_minimum_size = Vector2(680.0, 460.0)
+	_place(panel, 0.5, 0.5, 0.5, 0.5, -340, -240, 340, 240)
 	_overlay.add_child(panel)
 
 	var col := VBoxContainer.new()
@@ -2979,10 +3200,19 @@ func _build_overlay() -> void:
 	panel.add_child(col)
 	_overlay_title = _display_label("", 32, Palette.TEXT)
 	col.add_child(_overlay_title)
+
+	# 正文放进 ScrollContainer 并给足明确宽度，彻底防止 autowrap 在未布局前算出超高最小高度把按钮顶出屏幕！
+	var body_scroll := ScrollContainer.new()
+	body_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	col.add_child(body_scroll)
+
 	_overlay_body = _label("", 15, Palette.MUTED)
 	_overlay_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_overlay_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	col.add_child(_overlay_body)
+	_overlay_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_overlay_body.custom_minimum_size = Vector2(620.0, 0.0)
+	body_scroll.add_child(_overlay_body)
 
 	_overlay_button = Button.new()
 	_overlay_button.focus_mode = Control.FOCUS_NONE
@@ -2991,6 +3221,7 @@ func _build_overlay() -> void:
 	_overlay_button.add_theme_stylebox_override("hover", _accent_button_style(true))
 	_overlay_button.add_theme_color_override("font_color", Color(0.02, 0.05, 0.06))
 	_overlay_button.add_theme_color_override("font_hover_color", Color(0.01, 0.03, 0.04))
+	UiMotion.AttachButtonJuice(_overlay_button, 1.02)
 	col.add_child(_overlay_button)
 
 	_overlay_endless_btn = Button.new()
@@ -3002,6 +3233,7 @@ func _build_overlay() -> void:
 		_overlay.visible = false
 		EndlessRequested.emit()
 	)
+	UiMotion.AttachButtonJuice(_overlay_endless_btn)
 	col.add_child(_overlay_endless_btn)
 
 	var sub_row := HBoxContainer.new()
@@ -3012,6 +3244,7 @@ func _build_overlay() -> void:
 	_overlay_button2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_overlay_button2.custom_minimum_size = Vector2(0, 38)
 	_overlay_button2.visible = false
+	UiMotion.AttachButtonJuice(_overlay_button2)
 	sub_row.add_child(_overlay_button2)
 
 	_overlay_title_btn = Button.new()
@@ -3023,6 +3256,7 @@ func _build_overlay() -> void:
 		_overlay.visible = false
 		TitleRequested.emit()
 	)
+	UiMotion.AttachButtonJuice(_overlay_title_btn)
 	sub_row.add_child(_overlay_title_btn)
 
 
@@ -3149,15 +3383,14 @@ func _on_endless_started(wave_index: int) -> void:
 func _on_enemy_killed(_id: int, _pos: Vector2, by_clear: bool) -> void:
 	if not by_clear:
 		return
-	if sim.time - _last_clear_toast < 1.5:
+	if sim.time - _last_clear_toast < 0.65:
 		return
 	_last_clear_toast = sim.time
-	_play_clear_fx()
+	_play_screen_flash(Color(1.0, 0.94, 0.72), 0.24, 0.36)
 
 
-func _on_resonance_burst(_pos: Vector2, amplitude: float, _radius: float) -> void:
-	_play_clear_fx("机器共振")
-	ShowToast("共振波段 ×%.1f" % amplitude)
+func _on_resonance_burst(_pos: Vector2, _amplitude: float, _radius: float) -> void:
+	_play_screen_flash(Color(1.0, 0.86, 0.48), 0.34, 0.50)
 
 
 func _on_enemy_breached(_id: int, total: int) -> void:
@@ -3221,10 +3454,10 @@ func _on_run_failed(reason: String) -> void:
 	elif sim.economy.budget >= 30:
 		hint = "\n\n提示：你还有 %d 预算没花，下一波前可以再补一只鬼或一台机关。" % sim.economy.budget
 	else:
-		hint = "\n\n提示：回溯后先看右侧「下一波」的来向，把鬼和机关整体拖到那条路上（选中后按 R 免费旋转）。"
+		hint = "\n\n提示：回溯后先看场边红柱的来向（鼠标悬停顶栏「下一波」可看详情），把鬼和机关整体拖到那条路上（选中后按 R 免费旋转）。"
 	_overlay_body.text += hint
 
-	_overlay_button.text = "回溯到上一波"
+	_overlay_button.text = "回溯到上一波 (Enter)"
 	_reset_overlay_primary()
 	_reset_overlay_secondary()
 	_overlay_button.pressed.connect(_on_overlay_restore)
@@ -3233,9 +3466,7 @@ func _on_run_failed(reason: String) -> void:
 	_overlay_button2.pressed.connect(_on_overlay_restart)
 	_overlay_button2.visible = true
 	_overlay_title_btn.visible = true
-	_overlay.visible = true
-	if _overlay_panel != null:
-		UiMotion.PopIn(_overlay_panel, 0.26, 0.90, 16.0)
+	_present_overlay()
 
 
 func _on_run_cleared() -> void:
@@ -3270,10 +3501,10 @@ func _on_run_cleared() -> void:
 	_reset_overlay_primary()
 	if has_next:
 		var next_name := String(GameData.Level(next_id).get("name", next_id))
-		_overlay_button.text = "下一夜 · %s" % next_name
+		_overlay_button.text = "下一夜 · %s (Enter)" % next_name
 		_overlay_button.pressed.connect(_on_overlay_next)
 	else:
-		_overlay_button.text = "再守一夜"
+		_overlay_button.text = "再守一夜 (Enter)"
 		_overlay_button.pressed.connect(_on_overlay_restart)
 
 	_overlay_endless_btn.visible = true
@@ -3287,9 +3518,28 @@ func _on_run_cleared() -> void:
 		_overlay_button2.pressed.connect(_on_overlay_variant)
 	_overlay_button2.visible = true
 	_overlay_title_btn.visible = true
+	_present_overlay()
+
+
+## 统一弹出结算面板：关掉可能残留的其它弹窗、自动折叠调试面板防遮挡、锁定居中尺寸并居中弹性入场。
+func _present_overlay() -> void:
+	if _help != null:
+		_help.visible = false
+	if _codex_panel != null and _codex_panel.visible:
+		_codex_panel.Close()
+	if _menu != null:
+		_menu.visible = false
+	ClearBuildHighlight()
+	if debug_panel != null and debug_panel.IsOpen():
+		debug_panel.SetCollapsed(true)
 	_overlay.visible = true
 	if _overlay_panel != null:
-		UiMotion.PopIn(_overlay_panel, 0.26, 0.90, 16.0)
+		UiMotion.Stop(_overlay_panel, "pop")
+		if _overlay_panel.has_meta("_uim_base_pos"):
+			_overlay_panel.remove_meta("_uim_base_pos")
+		_place(_overlay_panel, 0.5, 0.5, 0.5, 0.5, -340, -240, 340, 240)
+		_overlay_panel.size = Vector2(680.0, 480.0)
+		UiMotion.PopIn(_overlay_panel, 0.24, 0.92, 12.0)
 
 
 func _reset_overlay_primary() -> void:
@@ -3436,6 +3686,7 @@ class _NightMapSketch:
 	var _bw: int = 11
 	var _bh: int = 11
 	var _ghost_cells: Array = []
+	var _deck_cells: Array = []
 	var _accent: Color = Palette.ACCENT
 
 	func Configure(level: Dictionary, col: Color) -> void:
@@ -3449,11 +3700,17 @@ class _NightMapSketch:
 		_bh = maxi(1, int(b.get("h", _gh)))
 		_accent = col
 		_ghost_cells.clear()
+		_deck_cells.clear()
 		for item in level.get("initial", []):
 			if item is Dictionary and String((item as Dictionary).get("kind", "")) == "ghost":
 				var pos: Array = (item as Dictionary).get("cell", [])
 				if pos.size() >= 2:
 					_ghost_cells.append(Vector2(float(pos[0]) + 0.5, float(pos[1]) + 0.5))
+		for dk in level.get("initial_decks", []):
+			if dk is Dictionary:
+				var dpos: Array = (dk as Dictionary).get("cell", [])
+				if dpos.size() >= 2:
+					_deck_cells.append(Vector2(float(dpos[0]), float(dpos[1])))
 		custom_minimum_size = Vector2(118, 78)
 		size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -3493,6 +3750,11 @@ class _NightMapSketch:
 		# 中央圣域红圈
 		var ctr := origin + map_sz * 0.5
 		draw_arc(ctr, maxf(3.0, cell_px * 1.15), 0.0, TAU, 18, Color(Palette.DANGER.r, Palette.DANGER.g, Palette.DANGER.b, 0.85), 1.4, true)
+		# 预置高架机架（青蓝叠构方块）
+		for dp in _deck_cells:
+			var dr := Rect2(origin + (dp as Vector2) * cell_px, Vector2(cell_px, cell_px))
+			draw_rect(dr, Color(0.40, 0.78, 0.94, 0.35), true)
+			draw_rect(dr, Color(0.55, 0.90, 1.0, 0.85), false, 1.0)
 		# 预置鬼高亮光点
 		for gp in _ghost_cells:
 			var p := origin + (gp as Vector2) * cell_px

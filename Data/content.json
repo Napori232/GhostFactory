@@ -1,7 +1,7 @@
 {
   "comment": "建造栏顺序与关卡顺序。加内容时在这里登记一行，HUD 与快捷键会自动跟上。",
   "version": 1,
-  "levels": ["01", "02", "03", "04"],
+  "levels": ["01", "02", "03", "04", "05"],
   "entries": [
     { "kind": "ghost", "id": "waver", "hotkey": "1" },
     { "kind": "ghost", "id": "swing", "hotkey": "2" },
@@ -15,11 +15,14 @@
     { "kind": "ghost", "id": "pendulum" },
     { "kind": "mechanism", "id": "pusher", "hotkey": "8" },
     { "kind": "mechanism", "id": "crank", "hotkey": "9" },
+    { "kind": "mechanism", "id": "lifter" },
     { "kind": "mechanism", "id": "tuner" },
     { "kind": "mechanism", "id": "amp" },
     { "kind": "mechanism", "id": "reach" },
+    { "kind": "deck", "id": "gantry", "hotkey": "T" },
     { "kind": "belt", "id": "belt", "hotkey": "B" },
     { "kind": "belt", "id": "express" },
+    { "kind": "belt", "id": "elevator" },
     { "kind": "swapper", "id": "arm", "hotkey": "N" },
     { "kind": "swapper", "id": "hand" },
     { "kind": "crystal", "id": "crystal", "hotkey": "0" },
