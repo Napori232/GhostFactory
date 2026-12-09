@@ -1807,57 +1807,17 @@ func _tick_swappers(dt: float) -> void:
 		s.timer += dt
 		if s.timer < s.swap_period:
 			continue
-		var worked := false
-		if s.source == "belt":
-			worked = _loader_action(s)
-		else:
-			worked = _hand_action(s)
+		var worked := _loader_action(s)
 		if worked:
 			s.timer = 0.0
 			s.work_pulse = 0.5
 
 
-## 搬运手：地上充能晶 ↔ 缺电机关（支持 ±1 层跨层换晶）。
-func _hand_action(s: SimSwapper) -> bool:
-	var mech := _needy_mechanism_near(s)
-	if mech == null:
-		return false
-	var src := _charged_crystal_near(s)
-	if src == null:
-		return false
-	# 搬完还得给机关留下至少 1 单位
-	if src.charge < 1.0 + s.drain:
-		return false
-
-	var old_id := mech.crystal_id
-	var ground_cell := src.cell
-	var ground_layer := src.layer
-	_erase_cell(ground_cell, ground_layer)
-	if not debug_infinite_energy:
-		src.charge = maxf(0.0, src.charge - s.drain)
-	src.cell = Vector2i(-1, -1)
-	src.slotted_in = mech.id
-	src.layer = mech.layer
-	src.ride_belt = -1
-	mech.crystal_id = src.id
-	if old_id >= 0:
-		var old: SimCrystal = crystals.get(old_id)
-		if old != null:
-			old.slotted_in = -1
-			old.cell = ground_cell
-			old.layer = ground_layer
-			old.ride_belt = -1
-			_set_cell(ground_cell, ground_layer, {"kind": KIND_CRYSTAL, "id": old.id})
-	stats["auto_swaps"] = int(stats.get("auto_swaps", 0)) + 1
-	events.CrystalChanged.emit(src.id, src.charge)
-	events.SwapperWorked.emit(s.id, mech.id, src.id)
-	return true
-
-
-## 装卸臂：带面 / 机关槽 / 地面之间的四向搬运，支持 ±1 层立体抓放，一次只做一个动作。
-## 有朝向：正前方的带子是来料，背后的带子是回程，同向的带子可以上货。
+## 装卸臂：带面 / 机关槽 / 地面之间的定向搬运，支持 ±1 层立体抓放，一次只做一个动作。
+## 纯机械逻辑：给机关上料/换料必须来自传送带（杜绝无线隔空换晶），保持搭轨道的机械乐趣。
+## 朝向规则：正前方的带子是来料，背后的带子是回程，同向的带子可以上货。
 func _loader_action(s: SimSwapper) -> bool:
-	# ① 槽里的空晶：能换就一次换完（空晶走背后带 / 空地，充能晶塞回槽），机关不断电
+	# ① 槽里的空晶：能换就一次换完（空晶走背后带 / 空地，前带充能晶塞回槽），机关不断电
 	var spent_mech := _spent_mechanism_near(s)
 	if spent_mech != null:
 		var spent: SimCrystal = crystals.get(spent_mech.crystal_id)
@@ -1865,8 +1825,6 @@ func _loader_action(s: SimSwapper) -> bool:
 			spent_mech.crystal_id = -1
 			return false
 		var src := _charged_belt_crystal_near(s, true)
-		if src == null:
-			src = _charged_ground_crystal_near(s)
 		if src != null:
 			var dest := _belt_with_room_behind(s)
 			var placed := false
@@ -1900,8 +1858,9 @@ func _loader_action(s: SimSwapper) -> bool:
 				events.CrystalEjected.emit(spent_mech.id, spent.id)
 				events.CrystalInserted.emit(spent_mech.id, src.id)
 				events.CrystalChanged.emit(src.id, src.charge)
+				events.SwapperWorked.emit(s.id, spent_mech.id, src.id)
 				return true
-		# 没有可换的充能晶：先把空晶卸掉，等下一轮上料
+		# 没有可换的前带充能晶：先把空晶卸到背后回程带或空地，等下一轮上料
 		var dest2 := _belt_with_room_behind(s)
 		if dest2 != null:
 			_detach_crystal(spent)
@@ -1926,12 +1885,10 @@ func _loader_action(s: SimSwapper) -> bool:
 			return true
 		return false
 
-	# ② 空槽上料：来料带（优先）或地面充能晶
+	# ② 空槽上料：仅从传送带取充能晶
 	var empty_mech := _empty_mechanism_near(s)
 	if empty_mech != null:
 		var src2 := _charged_belt_crystal_near(s, true)
-		if src2 == null:
-			src2 = _charged_ground_crystal_near(s)
 		if src2 != null:
 			_detach_crystal(src2)
 			if not debug_infinite_energy:
@@ -1944,15 +1901,18 @@ func _loader_action(s: SimSwapper) -> bool:
 			stats["loader_swaps"] = int(stats.get("loader_swaps", 0)) + 1
 			events.CrystalInserted.emit(empty_mech.id, src2.id)
 			events.CrystalChanged.emit(src2.id, src2.charge)
+			events.SwapperWorked.emit(s.id, empty_mech.id, src2.id)
 			return true
 		return false
 
-	# ③ 带面上的空晶 → 附近空地（让鬼去充）
+	# ③ 尽头带面上的空晶 → 附近空地（不打断正在流动的回程闭环）
 	for bid in belts:
 		var b: SimBelt = belts[bid]
 		if b.items.is_empty():
 			continue
 		if absi(b.layer - s.layer) > 1 or _dist3(b.base, b.layer, s.base, s.layer) > s.belt_radius + 0.001:
+			continue
+		if s.BeltSide(b) < -0.15 or _belt_flows_into_belt(b):
 			continue
 		var front: SimCrystal = crystals.get(int(b.items[0]))
 		if front == null:
@@ -1989,25 +1949,21 @@ func _loader_action(s: SimSwapper) -> bool:
 	return false
 
 
-## 找到服务范围内「最缺电」的机关（没插晶或存量 < 1，支持 ±1 层）。
-func _needy_mechanism_near(s: SimSwapper) -> SimMechanism:
-	var best: SimMechanism = null
-	var best_charge := 2.0
-	for mid in mechanisms:
-		var m: SimMechanism = mechanisms[mid]
-		if absi(m.layer - s.layer) > 1 or _dist3(m.base, m.layer, s.base, s.layer) > s.service_radius + 0.001:
-			continue
-		var charge := 0.0
-		if m.crystal_id >= 0:
-			var c: SimCrystal = crystals.get(m.crystal_id)
-			if c != null:
-				charge = c.charge
-		if charge >= 1.0:
-			continue
-		if charge < best_charge:
-			best_charge = charge
-			best = m
-	return best
+## 判断一条带子前方（或悬边下落目标）是否直接衔接另一条带子（属于流动回路，不中途截胡）。
+func _belt_flows_into_belt(b: SimBelt) -> bool:
+	if b.IsElevator():
+		var up_l := b.layer + b.vertical_step
+		return grid.InLayer(up_l) and String(_get_cell(b.cell, up_l).get("kind", "")) == KIND_BELT
+	var to := b.cell + _dir_delta(b.facing)
+	if not grid.InField(to):
+		return false
+	if _has_cell(to, b.layer) or HasFloorSupport(to, b.layer):
+		return String(_get_cell(to, b.layer).get("kind", "")) == KIND_BELT
+	if b.layer > 0:
+		for drop_l in range(b.layer - 1, -1, -1):
+			if _has_cell(to, drop_l) or HasFloorSupport(to, drop_l):
+				return String(_get_cell(to, drop_l).get("kind", "")) == KIND_BELT
+	return false
 
 
 ## 服务范围内最近的一个空槽机关（支持 ±1 层）。
@@ -2024,25 +1980,6 @@ func _empty_mechanism_near(s: SimSwapper) -> SimMechanism:
 		if d <= s.service_radius + 0.001 and d < best_d:
 			best_d = d
 			best = m
-	return best
-
-
-## 找到附近地上、够搬（>= 1 + 损耗）的最近一颗鬼晶（支持 ±1 层）。
-func _charged_crystal_near(s: SimSwapper) -> SimCrystal:
-	var best: SimCrystal = null
-	var best_d := INF
-	for id in crystals:
-		var c: SimCrystal = crystals[id]
-		if not c.IsOnGround():
-			continue
-		if c.charge < 1.0 + s.drain:
-			continue
-		if absi(c.layer - s.layer) > 1:
-			continue
-		var d := _dist3(grid.CellToWorld(c.cell), c.layer, s.base, s.layer)
-		if d <= s.crystal_radius and d < best_d:
-			best_d = d
-			best = c
 	return best
 
 
@@ -2833,8 +2770,6 @@ func _current_hint_key() -> String:
 			return "no_arm"
 	if _has_unlocked_link() and not _has_link_ghost():
 		return "link_available"
-	if economy.IsUnlocked("swing") and not _has_ghost_type("swing"):
-		return "swing_available"
 	if ghosts.size() >= 2 and resonance_charge > 0.01 and resonance_charge < 0.999:
 		return "resonance"
 	for id in ghosts:
@@ -2851,7 +2786,7 @@ func _has_swapper_type(type_id: String) -> bool:
 
 
 func _has_unlocked_link() -> bool:
-	for id in ["hammer", "prop", "pendulum"]:
+	for id in ["hammer", "pendulum"]:
 		if economy.IsUnlocked(id):
 			return true
 	return false

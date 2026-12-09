@@ -348,6 +348,18 @@ func _build_hammer(body_color: Color, body_size: Vector3) -> void:
 	counter.position = Vector3(0, body_size.y * 0.96, -0.24)
 	_body.add_child(counter)
 
+	# 地面砸击方向标（琥珀人字箭头指向 +Z 邻格，一眼看懂锤鬼会砸向哪里）
+	var strike_mat := Palette.Glow(Palette.WARN, 1.2)
+	var wm := BoxMesh.new()
+	wm.size = Vector3(0.24, 0.03, 0.06)
+	for side in [-1.0, 1.0]:
+		var w := MeshInstance3D.new()
+		w.mesh = wm
+		w.material_override = strike_mat
+		w.position = Vector3(0.08 * side, 0.04, 0.44)
+		w.rotation.y = 0.68 * side
+		add_child(w)
+
 
 ## 撑鬼：一个 A 字撑架，朝 +Z 伸出一块承重垫——那块垫就是它撑住邻鬼的地方。
 func _build_prop(body_color: Color, body_size: Vector3) -> void:
@@ -587,9 +599,10 @@ func Sync(sim: Sim, now: float) -> void:
 			ArtRegistry.PlayAnim(_art_anim, "stand" if active_ring else "idle")
 	_was_standing = active_ring
 
-	# 受力脚指示：被机关或撑鬼顶住时微微泛光，接触状态一目了然
+	# 受力脚指示：空闲时微亮翡翠色标明「顶这只脚」，被机关顶住时明亮发光
 	if _foot_mat != null:
-		_foot_mat.emission_energy_multiplier = 0.75 if g.last_contacts > 0 else 0.0
+		_foot_mat.emission = Palette.ACCENT
+		_foot_mat.emission_energy_multiplier = 1.15 if g.last_contacts > 0 else 0.28
 
 	# 锚鬼双锁指示：每个支撑点各自亮一侧
 	for i in _lock_mats.size():

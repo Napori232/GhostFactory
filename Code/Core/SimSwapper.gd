@@ -1,22 +1,12 @@
 class_name SimSwapper
 extends RefCounted
-## 自动化物流装置。两种形态，同一套管路（建造 / 拆退 / 快照 / 视图都复用）：
+## 机械装卸臂（arm）：在传送带、机关槽与地面之间做定向搬运，是「自持轨道产线」的唯一自动化接口。
 ##
-##   source = "ground"（搬运手，hand）
-##     定点把附近地上的充能鬼晶换进缺电机关，空晶落回原地。每换一次抽走 drain。
-##
-##   source = "belt"（装卸臂，arm）
-##     在带面、机关槽、地面之间做四向搬运，是「长距离产线」的接口。
-##     它有朝向，方向决定它认哪条带子：
-##       · 只从「正前方」的带子上取充能晶；
-##       · 只把空晶放到「背后」的带子上（回程带）；
-##       · 只把地面的充能晶放上「和自己同向走」的带子（去程带）。
-##     这样一条去程带 + 一条回程带 + 一只臂就能构成闭环，不用玩家猜。
-##
-##     一次动作可以是「交换」：把槽里的空晶挪走、同时把充能晶塞进去，
-##     所以机关不会因为换料而断电（这是自持产线的基础）。
-##
-## 它是定点装置：不移动、不参与物理、不占机关槽。
+## 朝向规则（零无线传送，全靠物理轨道配合）：
+##   · 只从「正前方」的传送带上取充能晶塞进邻近机关；
+##   · 把槽里用空的晶吐到「背后」的回程带上（或附近空地）；
+##   · 把地面的充能晶装上「和自己同向走」的去程带或升降梯。
+##   · 一次动作可同时「取出空晶 + 塞入满晶」，让机关不断电持续运转。
 
 var id: int = -1
 var type_id: String = ""
@@ -26,11 +16,11 @@ var layer: int = 0
 var facing: int = 0
 var base: Vector2 = Vector2.ZERO
 
-var source: String = "ground"   # ground | belt
-var service_radius: float = 1.7 # 到机关
-var crystal_radius: float = 2.6 # 到地上鬼晶
-var belt_radius: float = 2.2    # 到传送带
-var swap_period: float = 2.5
+var source: String = "belt"     # belt（纯轨道定向装卸）
+var service_radius: float = 1.9 # 到机关
+var crystal_radius: float = 1.9 # 到地上鬼晶
+var belt_radius: float = 1.75   # 到传送带
+var swap_period: float = 1.0
 var drain: float = 1.0
 var timer: float = 0.0
 var work_pulse: float = 0.0

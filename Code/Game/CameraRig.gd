@@ -18,7 +18,8 @@ const YAW_STEP := 45.0
 const BUILD_FOV := 42.0
 const EYE_FOV := 58.0
 const EYE_HEIGHT := 1.45
-const EYE_SPEED := 6.2
+const EYE_SPEED := 6.4
+const EYE_SPRINT := 2.15
 const EYE_TURN_SPEED := 1.85
 const EYE_MIN_Y := 0.38
 const EYE_MAX_Y := 14.0
@@ -348,6 +349,31 @@ static func EyeDir(yaw: float, pitch: float) -> Vector3:
 	return Vector3(-sin(yaw) * cp, sin(pitch), -cos(yaw) * cp)
 
 
+## 自由视角下推进相机位置（支持 Shift 加速与 Space/Ctrl 升降）。独立于 Input，便于无头测试。
+func StepEye(dt: float, intent: Vector2, vertical: float, sprint: bool = false, turn: float = 0.0) -> void:
+	if mode != Mode.EYE:
+		return
+	if absf(turn) > 0.01:
+		eye_yaw += turn * EYE_TURN_SPEED * dt
+	var forward := Vector2(-sin(eye_yaw), -cos(eye_yaw))
+	var right := Vector2(cos(eye_yaw), -sin(eye_yaw))
+	var horizontal := forward * intent.y + right * intent.x
+	if horizontal.length() > 1.0:
+		horizontal = horizontal.normalized()
+	var target := Vector3(horizontal.x, clampf(vertical, -1.0, 1.0), horizontal.y)
+	if target.length() > 1.0:
+		target = target.normalized()
+	target *= EYE_SPEED * (EYE_SPRINT if sprint else 1.0)
+	_eye_velocity = _eye_velocity.lerp(target, 1.0 - exp(-15.0 * dt))
+	eye_pos += _eye_velocity * dt
+
+	var margin := EYE_MARGIN
+	if _grid != null:
+		eye_pos.x = clampf(eye_pos.x, _limits.position.x - margin, _limits.end.x + margin)
+		eye_pos.z = clampf(eye_pos.z, _limits.position.y - margin, _limits.end.y + margin)
+	eye_pos.y = clampf(eye_pos.y, EYE_MIN_Y, EYE_MAX_Y)
+
+
 func _update_eye(dt: float) -> void:
 	if not _eye_seeded:
 		_enter_eye()
@@ -359,34 +385,14 @@ func _update_eye(dt: float) -> void:
 	var vertical := 0.0
 	if Input.is_key_pressed(KEY_SPACE):
 		vertical += 1.0
-	if Input.is_key_pressed(KEY_SHIFT):
+	if Input.is_key_pressed(KEY_CTRL):
 		vertical -= 1.0
 	var turn := 0.0
 	if Input.is_key_pressed(KEY_Q):
 		turn += 1.0
 	if Input.is_key_pressed(KEY_E):
 		turn -= 1.0
-	if absf(turn) > 0.01:
-		eye_yaw += turn * EYE_TURN_SPEED * dt
-
-	var forward := Vector2(-sin(eye_yaw), -cos(eye_yaw))
-	var right := Vector2(cos(eye_yaw), -sin(eye_yaw))
-	var horizontal := forward * intent.y + right * intent.x
-	if horizontal.length() > 1.0:
-		horizontal = horizontal.normalized()
-	var target := Vector3(horizontal.x, vertical, horizontal.y)
-	if target.length() > 1.0:
-		target = target.normalized()
-	target *= EYE_SPEED
-	_eye_velocity = _eye_velocity.lerp(target, 1.0 - exp(-14.0 * dt))
-	eye_pos += _eye_velocity * dt
-
-	# 幽灵可以飘出场地，但别飘到看不见的地方
-	var margin := EYE_MARGIN
-	if _grid != null:
-		eye_pos.x = clampf(eye_pos.x, _limits.position.x - margin, _limits.end.x + margin)
-		eye_pos.z = clampf(eye_pos.z, _limits.position.y - margin, _limits.end.y + margin)
-	eye_pos.y = clampf(eye_pos.y, EYE_MIN_Y, EYE_MAX_Y)
+	StepEye(dt, intent, vertical, Input.is_key_pressed(KEY_SHIFT), turn)
 	_shake = move_toward(_shake, 0.0, dt * 1.8)
 	var shake_offset := Vector3.ZERO
 	if _shake > 0.0005:

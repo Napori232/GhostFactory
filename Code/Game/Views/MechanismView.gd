@@ -118,6 +118,18 @@ func _build(m: SimMechanism) -> void:
 	_head.position = Vector3(0, float(base_arr[1]) * 0.8, 0.22)
 	add_child(_head)
 
+	# 底座前端发光推向指示箭头（即使未插电也一眼看出发力朝向）
+	var dir_mat := Palette.Glow(slot_color, 0.95)
+	var dm := BoxMesh.new()
+	dm.size = Vector3(0.20, 0.03, 0.055)
+	for side in [-1.0, 1.0]:
+		var dw := MeshInstance3D.new()
+		dw.mesh = dm
+		dw.material_override = dir_mat
+		dw.position = Vector3(0.07 * side, float(base_arr[1]) + 0.02, float(base_arr[2]) * 0.42)
+		dw.rotation.y = 0.66 * side
+		add_child(dw)
+
 	_build_slot(float(base_arr[1]), slot_color)
 
 

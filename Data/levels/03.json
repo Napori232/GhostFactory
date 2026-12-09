@@ -1,94 +1,96 @@
 {
   "id": "03",
-  "name": "第三夜 · 机巧大屋",
-  "subtitle": "新鬼：锤鬼与摆锤 · 反直觉推倒砸击 · 越界扩张大屋",
-  "badge": "新鬼：锤鬼/摆锤 · 越界扩张",
-  "featured_ghosts": ["hammer", "pendulum"],
-  "next_level": "04",
-  "start_zoom": 3,
-  "grid": { "w": 23, "h": 23 },
-  "buildable": { "x": 9, "y": 9, "w": 5, "h": 5 },
-  "center_radius": 1.8,
-  "spawn_radius": 14.0,
+  "name": "第三夜 · 叠构高塔",
+  "subtitle": "Z 轴立体机架 · 顶升机 / 升降梯 / 高空俯砸 · 双支撑锚鬼",
+  "badge": "立体 · Z 轴终夜",
+  "featured_ghosts": ["anchor"],
+  "next_level": "",
+  "start_zoom": 2,
+  "max_layers": 3,
+  "grid": { "w": 15, "h": 15 },
+  "buildable": { "x": 5, "y": 5, "w": 5, "h": 5 },
+  "center_radius": 1.7,
+  "spawn_radius": 10.5,
   "max_breaches": 10,
-  "budget": 80,
+  "budget": 72,
   "allow_outlaw": true,
   "expand_per_wave": 1,
   "outlaw_pressure": 0.5,
-  "aggro_radius": 7.0,
+  "aggro_radius": 6.8,
   "outlaw_attack_time": 2.6,
-  "unlocks": ["waver", "relay", "hammer", "pendulum", "hum", "lantern", "pusher", "crank", "lifter", "gantry", "belt", "express", "elevator", "arm", "hand", "crystal", "cell"],
+  "unlocks": [
+    "waver", "relay", "hammer", "pendulum", "anchor",
+    "pusher", "crank", "lifter",
+    "gantry",
+    "belt", "elevator", "arm", "crystal"
+  ],
+  "initial_decks": [
+    { "type": "gantry", "cell": [6, 6], "layer": 1 },
+    { "type": "gantry", "cell": [5, 8], "layer": 1 },
+    { "type": "gantry", "cell": [5, 9], "layer": 1 },
+    { "type": "gantry", "cell": [8, 6], "layer": 1 }
+  ],
   "initial": [
-    { "kind": "ghost", "type": "waver", "cell": [10, 10], "facing": 0 },
-    { "kind": "mechanism", "type": "pusher", "cell": [11, 10], "facing": 2 },
-    { "kind": "ghost", "type": "hammer", "cell": [10, 13], "facing": 0 },
-    { "kind": "ghost", "type": "pendulum", "cell": [11, 13], "facing": 0 }
+    { "kind": "mechanism", "type": "lifter", "cell": [6, 6], "facing": 0, "layer": 0 },
+    { "kind": "ghost", "type": "waver", "cell": [6, 6], "facing": 0, "layer": 1 },
+    { "kind": "mechanism", "type": "pusher", "cell": [5, 8], "facing": 1, "layer": 1 },
+    { "kind": "ghost", "type": "hammer", "cell": [5, 9], "facing": 0, "layer": 1 },
+    { "kind": "ghost", "type": "pendulum", "cell": [6, 9], "facing": 0, "layer": 0 },
+    { "kind": "belt", "type": "elevator", "cell": [8, 6], "facing": 0, "layer": 0 }
   ],
   "initial_crystals": [
-    { "cell": [10, 11], "charge": 5 },
-    { "cell": [12, 11], "charge": 5 },
-    { "cell": [11, 9], "charge": 0 }
+    { "cell": [6, 5], "charge": 5, "layer": 0 },
+    { "cell": [5, 6], "charge": 5, "layer": 0 },
+    { "cell": [8, 6], "charge": 0, "layer": 1 }
   ],
   "hints": [
-    { "when": "lab_prep", "text": "试机阶段：南边并排立着两只「未知怪机器」——扶正左边那只毫无动静，试试从它背后推倒它砸向邻居！" },
-    { "when": "no_mechanism", "text": "先把机关顶到鬼的脚边（或推倒锤鬼的背后）。大屋的每一圈领地，都是靠守波换来的。" },
-    { "when": "no_power", "text": "机关要电：拖充能鬼晶进槽，再铺传送带（B）与装卸臂（N）让大屋自转起来。" },
-    { "when": "outlaw", "text": "领地外的造物会引魅集火，还会让鬼屋每波多刷怪。守到清波扩地就能收编合法化。" },
-    { "when": "no_belt", "text": "大屋范围广：按住左键拖拽连铺传送带（B），配装卸臂（N）把充能晶送进每台机关。" },
-    { "when": "no_arm", "text": "装卸臂（N）面朝青箭来料带、背对琥珀回程带，可一键全自动换空晶、塞满晶。" },
-    { "when": "link_available", "text": "锤鬼要从背后推倒才会砸向前方；摆锤鬼不站也不倒，挨锤鬼一砸才会越荡越快狂发脉冲！" },
-    { "when": "resonance", "text": "三只同频鬼踩在同一拍上，会打出共振波段——一次性扫过整片场。" },
-    { "when": "ghost_idle", "text": "先给北侧起手机关插晶，再试着用一台顶足从西侧推倒南边的锤鬼。" },
-    { "when": "default", "text": "机巧联动 + 双轨物流：锤鬼一锤同时触发自己与摆锤，配合低鸣鬼鬼能泵打造永动大屋。" }
+    { "when": "lab_prep", "text": "试机阶段：地盘紧凑，向 Z 轴叠高！按 [ / ] 切楼层（Z 透视）：底层顶升机可穿架顶起二层鬼；二层锤鬼可高空重锤一层摆锤。" },
+    { "when": "no_mechanism", "text": "按 T 搭龙门机架建二/三层（不占底层空间）；锚鬼需双支撑（如底层顶升机 + 同层顶足）才能立正。" },
+    { "when": "no_power", "text": "拖充能鬼晶进底层顶升机，或丢上升降梯（U）直送二层；高空传送带悬边会让鬼晶顺重力直落低层！" },
+    { "when": "outlaw", "text": "越界造物会引魅集火并让波次激增，守到清波扩地即可收编合法化。" },
+    { "when": "resonance", "text": "高层鬼享有俯射射程加成，上下同列叠鬼即可在地面烧出金白清场线！" },
+    { "when": "default", "text": "立体机巧终夜：龙门机架、顶升机关、升降梯与高空俯砸自由组合，守完五波可入无尽模式。" }
   ],
   "waves": [
     {
       "prep": 32.0,
       "groups": [
-        { "count": 4, "interval": 2.2, "center_deg": 180, "arc_deg": 60, "hp": 45, "speed": 0.55 }
+        { "count": 4, "interval": 2.0, "center_deg": 225, "arc_deg": 50, "hp": 50, "speed": 0.55 }
       ]
     },
     {
       "prep": 28.0,
       "groups": [
-        { "count": 4, "interval": 2.0, "center_deg": 90, "arc_deg": 40, "hp": 60, "speed": 0.55 },
-        { "count": 3, "interval": 1.6, "center_deg": 0, "arc_deg": 360, "hp": 26, "speed": 0.95 }
+        { "count": 5, "interval": 1.8, "center_deg": 180, "arc_deg": 60, "hp": 60, "speed": 0.55 },
+        { "count": 4, "interval": 1.5, "center_deg": 0, "arc_deg": 50, "hp": 32, "speed": 0.95 }
       ]
     },
     {
       "prep": 26.0,
       "groups": [
-        { "count": 5, "interval": 2.0, "center_deg": 270, "arc_deg": 80, "hp": 70, "speed": 0.5 },
-        { "count": 2, "interval": 3.0, "center_deg": 90, "arc_deg": 0, "hp": 130, "speed": 0.4, "armor": 0.5 }
+        { "count": 2, "interval": 2.6, "center_deg": 270, "arc_deg": 25, "hp": 140, "speed": 0.42, "armor": 0.45 },
+        { "count": 5, "interval": 1.8, "center_deg": 90, "arc_deg": 80, "hp": 60, "speed": 0.58 }
       ]
     },
     {
       "prep": 26.0,
       "groups": [
-        { "count": 8, "interval": 1.4, "center_deg": 0, "arc_deg": 360, "hp": 30, "speed": 0.95 }
-      ]
-    },
-    {
-      "prep": 26.0,
-      "groups": [
-        { "count": 2, "interval": 2.5, "center_deg": 135, "arc_deg": 30, "hp": 160, "speed": 0.4, "armor": 0.4, "radius": 11.5 },
-        { "count": 5, "interval": 1.6, "center_deg": 315, "arc_deg": 120, "hp": 45, "speed": 0.7 }
+        { "count": 10, "interval": 1.3, "center_deg": 0, "arc_deg": 360, "hp": 30, "speed": 0.95 }
       ]
     },
     {
       "prep": 32.0,
       "groups": [
-        { "count": 1, "interval": 1.0, "center_deg": 180, "arc_deg": 0, "hp": 340, "speed": 0.19, "armor": 0.2, "boss": true, "radius": 10.0 },
-        { "count": 6, "interval": 1.6, "center_deg": 0, "arc_deg": 360, "hp": 26, "speed": 0.95 }
+        { "count": 1, "interval": 1.0, "center_deg": 315, "arc_deg": 0, "hp": 360, "speed": 0.21, "armor": 0.20, "boss": true, "radius": 9.2 },
+        { "count": 6, "interval": 1.5, "center_deg": 0, "arc_deg": 360, "hp": 30, "speed": 0.95 }
       ]
     }
   ],
   "rewards": [
-    { "budget": 30, "unlock": "tuner" },
-    { "budget": 34, "unlock": "amp" },
-    { "budget": 38, "unlock": "reach" },
     { "budget": 40 },
+    { "budget": 42 },
     { "budget": 46 },
-    { "budget": 52, "expand": 2 }
+    { "budget": 52 },
+    { "budget": 58, "expand": 2 }
   ]
 }

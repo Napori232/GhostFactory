@@ -46,32 +46,26 @@ func _build(s: SimSwapper) -> void:
 	base.position = Vector3(0, float(base_arr[1]) * 0.5, 0)
 	add_child(base)
 
-	# 装卸臂：正前方（+Z）青色来料指示箭，背后（-Z）琥珀色回程吐料条
+	# 装卸臂：正前方（+Z）青色来料人字箭 + 背后（-Z）琥珀色回程吐料条，俯视远看也清晰分明
 	if _is_belt:
 		var bh := float(base_arr[1])
-		var intake := MeshInstance3D.new()
-		var im := BoxMesh.new()
-		im.size = Vector3(0.32, 0.05, 0.14)
-		intake.mesh = im
-		intake.material_override = Palette.Glow(Palette.ACCENT, 1.5)
-		intake.position = Vector3(0, bh + 0.025, float(base_arr[2]) * 0.42)
-		add_child(intake)
-
-		var tip := MeshInstance3D.new()
-		var tm := BoxMesh.new()
-		tm.size = Vector3(0.14, 0.05, 0.14)
-		tip.mesh = tm
-		tip.material_override = Palette.Glow(Palette.ACCENT, 1.8)
-		tip.position = Vector3(0, bh + 0.025, float(base_arr[2]) * 0.52)
-		tip.rotation.y = PI * 0.25
-		add_child(tip)
+		var intake_mat := Palette.Glow(Palette.ACCENT, 1.85)
+		var wm := BoxMesh.new()
+		wm.size = Vector3(0.28, 0.045, 0.075)
+		for side in [-1.0, 1.0]:
+			var w := MeshInstance3D.new()
+			w.mesh = wm
+			w.material_override = intake_mat
+			w.position = Vector3(0.10 * side, bh + 0.03, float(base_arr[2]) * 0.48)
+			w.rotation.y = 0.66 * side
+			add_child(w)
 
 		var out_bar := MeshInstance3D.new()
 		var om := BoxMesh.new()
-		om.size = Vector3(0.38, 0.04, 0.09)
+		om.size = Vector3(0.46, 0.045, 0.11)
 		out_bar.mesh = om
-		out_bar.material_override = Palette.Glow(Palette.WARN, 1.2)
-		out_bar.position = Vector3(0, bh + 0.025, -float(base_arr[2]) * 0.44)
+		out_bar.material_override = Palette.Glow(Palette.WARN, 1.55)
+		out_bar.position = Vector3(0, bh + 0.03, -float(base_arr[2]) * 0.48)
 		add_child(out_bar)
 
 	var post := MeshInstance3D.new()

@@ -28,7 +28,7 @@ const MAX_SIM_SECONDS := 900.0
 static var _coverage_cache: Dictionary = {}
 
 
-## 参考机器的摆位（与关卡形状绑定：走廊摆横排，其余摆十字）。
+## 参考机器的摆位（四向十字闭合清场泡，适用于当前三夜全部场地）。
 static func UnitSpecs(level_id: String) -> Array:
 	var level := GameData.Level(level_id)
 	if level.is_empty():
@@ -36,39 +36,29 @@ static func UnitSpecs(level_id: String) -> Array:
 	var grid: Dictionary = level.get("grid", {})
 	var c := Vector2i(int(int(grid.get("w", 13)) / 2), int(int(grid.get("h", 13)) / 2))
 	var specs: Array = []
-	if level_id == "02":
-		# 走廊只有三行：沿 x 排一条四连，每只鬼朝东、机关在它东侧朝西。
-		for dx in [-3, -1, 1, 3]:
-			var gcell: Vector2i = c + Vector2i(int(dx), 0)
-			specs.append({"ghost": gcell, "facing": 0, "pusher": gcell + Vector2i(1, 0), "pusher_facing": 2})
-	else:
-		var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
-		var facings: Array[int] = [0, 2, 1, 3]
-		var back: Array[int] = [2, 0, 3, 1]
-		for i in 4:
-			var gcell: Vector2i = c + dirs[i]
-			specs.append({
-				"ghost": gcell, "facing": facings[i],
-				"pusher": gcell + dirs[i], "pusher_facing": back[i],
-			})
+	var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	var facings: Array[int] = [0, 2, 1, 3]
+	var back: Array[int] = [2, 0, 3, 1]
+	for i in 4:
+		var gcell: Vector2i = c + dirs[i]
+		specs.append({
+			"ghost": gcell, "facing": facings[i],
+			"pusher": gcell + dirs[i], "pusher_facing": back[i],
+		})
 	return specs
 
 
-## 周转晶的位置：4 颗插在机关里，4 颗留在外面接脉冲；走廊只放得下 6 颗。
+## 周转晶的位置：4 颗插在机关里，4 颗留在外面接脉冲。
 static func CrystalSpecs(level_id: String) -> Array:
 	var level := GameData.Level(level_id)
 	if level.is_empty():
 		return []
 	var grid: Dictionary = level.get("grid", {})
 	var c := Vector2i(int(int(grid.get("w", 13)) / 2), int(int(grid.get("h", 13)) / 2))
-	var out: Array = []
-	if level_id == "02":
-		out = [c + Vector2i(-1, -1), c + Vector2i(1, -1), c + Vector2i(-1, 1), c + Vector2i(1, 1),
-			c + Vector2i(-4, 0), c + Vector2i(5, 0)]
-	else:
-		out = [c + Vector2i(-1, -1), c + Vector2i(1, -1), c + Vector2i(-1, 1), c + Vector2i(1, 1),
-			c + Vector2i(-2, -2), c + Vector2i(2, -2), c + Vector2i(-2, 2), c + Vector2i(2, 2)]
-	return out
+	return [
+		c + Vector2i(-1, -1), c + Vector2i(1, -1), c + Vector2i(-1, 1), c + Vector2i(1, 1),
+		c + Vector2i(-2, -2), c + Vector2i(2, -2), c + Vector2i(-2, 2), c + Vector2i(2, 2),
+	]
 
 
 ## 清空场上已有东西（参考解从一块干净的地开始；从高层到低层清实体再清机架，按 70% 返还）。

@@ -337,7 +337,7 @@ func _build_page_scene() -> VBoxContainer:
 	var mrow := HBoxContainer.new()
 	mrow.add_theme_constant_override("separation", 4)
 	box.add_child(mrow)
-	for m in [["", "标准"], ["tight", "紧箍"], ["solo", "孤军"], ["rush", "催命"]]:
+	for m in [["", "标准"], ["tight", "紧箍"], ["manual", "纯手搬"], ["rush", "催命"]]:
 		var mid := String(m[0])
 		var mb := Button.new()
 		mb.text = String(m[1])
@@ -608,8 +608,8 @@ func _format_telemetry(t: Dictionary, fps: int, speed_mult: float) -> String:
 		int(_sim.stats.get("pulses", 0)), int(_sim.stats.get("killed", 0)),
 		int(_sim.stats.get("cleared_killed", 0)), int(_sim.stats.get("strikes", 0)),
 	])
-	lines.append("Swaps: hand=%d arm=%d belt=%d  Energy: +%.1f / -%.1f" % [
-		int(_sim.stats.get("auto_swaps", 0)), int(_sim.stats.get("loader_swaps", 0)),
+	lines.append("Logistics: arm=%d belt=%d  Energy: +%.1f / -%.1f" % [
+		int(_sim.stats.get("loader_swaps", 0)),
 		int(_sim.stats.get("belt_transfers", 0)),
 		float(_sim.stats.get("energy_charged", 0.0)), float(_sim.stats.get("energy_spent", 0.0)),
 	])

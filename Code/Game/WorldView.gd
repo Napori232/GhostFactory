@@ -122,6 +122,9 @@ var _mystery_nodes: Dictionary = {}  # ghost_id:int -> Node3D
 # 第一人称近距观察的 3D 物理受力点指示（翘脚点 / 身体点 / 倾斜向量 / 机关推杆触头）
 var _obs_cell: Vector2i = Vector2i(-999, -999)
 var _obs_layer: int = 0
+var _dismantle_hover_active: bool = false
+var _dismantle_hover_ok: bool = false
+var _dismantle_hover_text: String = ""
 var _obs_foot: MeshInstance3D
 var _obs_foot_mat: StandardMaterial3D
 var _obs_body: MeshInstance3D
@@ -145,6 +148,7 @@ var _arrow: MeshInstance3D
 var _arrow_mat: StandardMaterial3D
 var _markers: Array = []
 var _marker_mats: Array = []
+var _route_lanes: Array = []
 var _now: float = 0.0
 var _tut_marker: Node3D
 var _tut_marker_ring: MeshInstance3D
@@ -848,12 +852,12 @@ func _build_preview_helpers() -> void:
 
 	_obs_label = Label3D.new()
 	_obs_label.text = ""
-	_obs_label.font_size = 34
-	_obs_label.pixel_size = 0.0024
+	_obs_label.font_size = 38
+	_obs_label.pixel_size = 0.0036
 	_obs_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_obs_label.modulate = Palette.ACCENT
 	_obs_label.outline_modulate = Color(0.01, 0.025, 0.04, 0.96)
-	_obs_label.outline_size = 8
+	_obs_label.outline_size = 10
 	_obs_label.no_depth_test = true
 	_obs_label.visible = false
 	add_child(_obs_label)
@@ -872,10 +876,21 @@ func _build_preview_helpers() -> void:
 		_target_mats.append(tm)
 
 
-## 第一人称凝视观察某个格子（含楼层）上的鬼或机关，在 3D 实体上直接亮出物理受力点与作用方向。
+## 悬停观察某个格子（含楼层）上的鬼、机关或装卸臂，在俯视与自由视角下均直接亮出 3D 受力点与方向。
 func SetObserveCell(cell: Vector2i, layer: int = 0) -> void:
+	_dismantle_hover_active = false
 	_obs_cell = cell
 	_obs_layer = layer
+	_update_observe_gizmos()
+
+
+## 拆除模式悬停高亮：亮起醒目红框（或阻挡提示）与返还金额标签。
+func SetDismantleHover(cell: Vector2i, layer: int, can_remove: bool, label_text: String) -> void:
+	_dismantle_hover_active = cell.x >= 0 and sim != null and sim.grid.InField(cell)
+	_obs_cell = cell
+	_obs_layer = layer
+	_dismantle_hover_ok = can_remove
+	_dismantle_hover_text = label_text
 	_update_observe_gizmos()
 
 
@@ -898,14 +913,29 @@ func _update_observe_gizmos() -> void:
 	if _obs_cell.x < 0 or not sim.grid.InField(_obs_cell):
 		_hide_observe_gizmos()
 		return
+	var ly := sim.grid.LayerY(_obs_layer)
+	var pulse := 1.0 + 0.14 * sin(_now * 6.0)
+	if _dismantle_hover_active:
+		_obs_foot.visible = false
+		_obs_vec.visible = false
+		_obs_head.visible = false
+		var dw := sim.grid.CellToWorld(_obs_cell)
+		var dcol := Palette.DANGER if _dismantle_hover_ok else Palette.WARN
+		_obs_body.visible = true
+		_obs_body.position = Vector3(dw.x, ly + 0.14, dw.y)
+		_obs_body.scale = Vector3(pulse * 1.45, 1.0, pulse * 1.45)
+		_obs_body_mat.albedo_color = Color(dcol.r, dcol.g, dcol.b, 0.85)
+		_obs_label.visible = not _dismantle_hover_text.is_empty()
+		_obs_label.position = Vector3(dw.x, ly + 1.15, dw.y)
+		_obs_label.text = _dismantle_hover_text
+		_obs_label.modulate = dcol
+		return
 	var entry := sim.CellEntity(_obs_cell, _obs_layer)
 	if entry.is_empty():
 		_hide_observe_gizmos()
 		return
-	var ly := sim.grid.LayerY(_obs_layer)
 	var kind := String(entry.get("kind", ""))
 	var eid := int(entry.get("id", -1))
-	var pulse := 1.0 + 0.14 * sin(_now * 6.0)
 	match kind:
 		Sim.KIND_GHOST:
 			var g: SimGhost = sim.ghosts.get(eid)
@@ -922,13 +952,12 @@ func _update_observe_gizmos() -> void:
 				_obs_body_mat.albedo_color = Color(0.72, 0.62, 1.0, 0.72)
 				_obs_label.visible = true
 				_obs_label.position = Vector3(g.base.x, ly + 1.28, g.base.y)
-				_obs_label.text = "脉冲感应体" if _codex == null or _codex.IsGhostDiscovered(g.type_id) else "？ 试着让脉冲扫过它"
+				_obs_label.text = "接力鬼 · 脉冲扫过自动接力"
 				_obs_label.modulate = Color(0.78, 0.68, 1.0)
 				return
 			var fw := g.FootWorld()
 			var bw := g.BodyWorld()
 			var dir := g.LeanDir()
-			var is_myst := _codex != null and not _codex.IsGhostDiscovered(g.type_id)
 			_obs_foot.visible = not g.IsOscillate()
 			_obs_foot.position = Vector3(fw.x, ly + 0.24, fw.y)
 			_obs_foot.scale = Vector3.ONE * pulse
@@ -954,15 +983,19 @@ func _update_observe_gizmos() -> void:
 			var ltag := ("L%d · " % g.layer) if g.layer > 0 else ""
 			if g.IsOscillate():
 				_obs_label.position = Vector3(g.base.x, ly + 1.32, g.base.y)
-				_obs_label.text = ltag + ("？ 观察受击摆动" if is_myst else "摆锤 · 需外力砸动")
+				_obs_label.text = ltag + "摆锤鬼 · 需锤鬼砸动连发"
 				_obs_label.modulate = Palette.WARN
 			elif g.IsTopple():
 				_obs_label.position = Vector3(bw.x, ly + 1.32, bw.y)
-				_obs_label.text = ltag + ("？ 推倒试试" if is_myst else ("高空俯砸 →" if g.layer > 0 else "推身砸击 →"))
+				_obs_label.text = ltag + ("锤鬼 · 推背高空俯砸 →" if g.layer > 0 else "锤鬼 · 推背砸向前格 →")
 				_obs_label.modulate = Palette.WARN
+			elif g.IsMultiContact():
+				_obs_label.position = Vector3(fw.x, ly + 0.84, fw.y)
+				_obs_label.text = ltag + ("锚鬼 · 双支撑立正 ✓" if g.standing else "锚鬼 · 支撑 %d/%d（需双支撑）" % [g.last_contacts, g.contacts_required])
+				_obs_label.modulate = Palette.ACCENT if g.standing else Palette.WARN
 			else:
-				_obs_label.position = Vector3(fw.x, ly + 0.66, fw.y)
-				_obs_label.text = ltag + ("？ 受力点" if is_myst else ("已立正 ✓" if g.standing else "脚部受力点"))
+				_obs_label.position = Vector3(fw.x, ly + 0.72, fw.y)
+				_obs_label.text = ltag + ("翘脚鬼 · 已立正 ✓" if g.standing else "翘脚鬼 · 顶绿球扶正")
 				_obs_label.modulate = Palette.ACCENT
 		Sim.KIND_MECH:
 			var m: SimMechanism = sim.mechanisms.get(eid)
@@ -1027,6 +1060,33 @@ func _update_observe_gizmos() -> void:
 				_obs_label.position = Vector3(head.x, ly + 0.78, head.y)
 				_obs_label.text = diag_tag
 				_obs_label.modulate = col
+		Sim.KIND_SWAPPER:
+			var s: SimSwapper = sim.swappers.get(eid)
+			if s == null:
+				_hide_observe_gizmos()
+				return
+			var fdir := s.FacingDir()
+			var front_pt := s.base + fdir * 0.85
+			var back_pt := s.base - fdir * 0.85
+			_obs_foot.visible = true
+			_obs_foot.position = Vector3(front_pt.x, ly + 0.22, front_pt.y)
+			_obs_foot.scale = Vector3.ONE * pulse
+			_obs_foot_mat.albedo_color = Color(Palette.CRYSTAL.r, Palette.CRYSTAL.g, Palette.CRYSTAL.b, 0.72)
+			_obs_body.visible = true
+			_obs_body.position = Vector3(back_pt.x, ly + 0.14, back_pt.y)
+			_obs_body.scale = Vector3.ONE * (0.95 + 0.08 * sin(_now * 4.5))
+			_obs_body_mat.albedo_color = Color(Palette.WARN.r, Palette.WARN.g, Palette.WARN.b, 0.68)
+			_obs_vec.visible = true
+			_obs_vec.position = Vector3(s.base.x, ly + 0.24, s.base.y)
+			_obs_vec.rotation.y = atan2(fdir.x, fdir.y)
+			_obs_vec.scale = Vector3(1.1, 1.0, 1.55)
+			_obs_vec_mat.albedo_color = Palette.CRYSTAL
+			_obs_vec_mat.emission = Palette.CRYSTAL
+			_obs_head.visible = false
+			_obs_label.visible = true
+			_obs_label.position = Vector3(s.base.x, ly + 1.08, s.base.y)
+			_obs_label.text = "装卸臂 · 青球前带取满晶 / 琥珀后带吐空晶"
+			_obs_label.modulate = Palette.CRYSTAL
 		_:
 			_obs_foot.visible = false
 			_obs_vec.visible = false
@@ -1610,10 +1670,16 @@ func _update_chew_lines() -> void:
 		(_chew_lines[i] as MeshInstance3D).visible = false
 
 
-func _on_ghost_struck(_striker_id: int, target_id: int, pos: Vector2, helps: bool) -> void:
+func _on_ghost_struck(striker_id: int, target_id: int, pos: Vector2, helps: bool) -> void:
+	var sg: SimGhost = sim.ghosts.get(striker_id)
 	var tg: SimGhost = sim.ghosts.get(target_id)
 	var hy := (sim.grid.LayerY(tg.layer) + 0.08) if tg != null else 0.08
-	_play_ring(pos, 1.65, Palette.ACCENT if helps else Palette.WARN, 0.38, hy)
+	var col := Palette.ACCENT if helps else Palette.WARN
+	_play_ring(pos, 1.75, col, 0.40, hy)
+	if sg != null and tg != null:
+		var from_p := Vector3(sg.base.x, sim.grid.LayerY(sg.layer) + 0.72, sg.base.y)
+		var to_p := Vector3(tg.base.x, sim.grid.LayerY(tg.layer) + 0.56, tg.base.y)
+		_play_arc3(from_p, to_p, col, 0.36)
 
 
 func _on_crystal_charged(ghost_id: int, crystal_id: int, from_pos: Vector2, to_pos: Vector2, _amount: float) -> void:
@@ -1681,57 +1747,140 @@ func _add_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> void:
 
 
 func _build_spawn_markers() -> void:
-	for i in 8:
-		var mat := Palette.Additive(Palette.DANGER, 0.3)
+	_markers.clear()
+	_marker_mats.clear()
+	_route_lanes.clear()
+	for i in 12:
+		var mat := Palette.Additive(Palette.DANGER, 0.38)
 		var pillar := MeshInstance3D.new()
 		var box := BoxMesh.new()
-		box.size = Vector3(0.10, 1.0, 0.10)
+		box.size = Vector3(0.12, 1.15, 0.12)
 		pillar.mesh = box
 		pillar.material_override = mat
 		pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var orb := MeshInstance3D.new()
 		var sphere := SphereMesh.new()
-		sphere.radius = 0.12
-		sphere.height = 0.24
+		sphere.radius = 0.14
+		sphere.height = 0.28
 		sphere.radial_segments = 10
 		sphere.rings = 5
 		orb.mesh = sphere
 		orb.material_override = mat
-		orb.position = Vector3(0, 0.56, 0)
+		orb.position = Vector3(0, 0.62, 0)
 		pillar.add_child(orb)
 		pillar.visible = false
 		add_child(pillar)
 		_markers.append(pillar)
 		_marker_mats.append(mat)
 
+		# 地面魅行进路线：从刷怪点直指中央保护区的流光轨道 + 4 组向心滑动的方向箭头
+		var lane_root := Node3D.new()
+		lane_root.visible = false
+		add_child(lane_root)
+
+		var line_mat := Palette.Additive(Palette.DANGER, 0.24)
+		line_mat.render_priority = 1
+		var line := MeshInstance3D.new()
+		var lm := BoxMesh.new()
+		lm.size = Vector3(0.12, 0.014, 1.0)
+		line.mesh = lm
+		line.material_override = line_mat
+		line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		lane_root.add_child(line)
+
+		var chev_mat := Palette.Additive(Palette.DANGER, 0.62)
+		chev_mat.render_priority = 2
+		var chevrons: Array = []
+		var wing_mesh := BoxMesh.new()
+		wing_mesh.size = Vector3(0.30, 0.022, 0.075)
+		for k in 4:
+			var ch := Node3D.new()
+			for side in [-1.0, 1.0]:
+				var w := MeshInstance3D.new()
+				w.mesh = wing_mesh
+				w.material_override = chev_mat
+				w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				w.position = Vector3(0.10 * side, 0.0, -0.08)
+				w.rotation.y = 0.68 * side
+				ch.add_child(w)
+			lane_root.add_child(ch)
+			chevrons.append(ch)
+
+		_route_lanes.append({
+			"root": lane_root,
+			"line": line,
+			"line_mat": line_mat,
+			"chev_mat": chev_mat,
+			"chevrons": chevrons,
+		})
+
 
 func _update_spawn_markers() -> void:
 	var specs: Array = []
-	if sim.waves.state == SimWaves.PREP:
+	var is_prep := sim.waves.state == SimWaves.PREP
+	var is_combat := sim.waves.state == SimWaves.SPAWNING or sim.waves.state == SimWaves.ACTIVE
+	if is_prep:
 		var wave := sim.NextWave()
 		for grp in wave.get("groups", []):
 			specs.append_array(_marker_specs(grp))
+	elif is_combat and sim.waves.next_index >= 0 and sim.waves.next_index < sim.waves.defs.size():
+		var active_wave: Dictionary = sim.waves.defs[sim.waves.next_index]
+		for grp in active_wave.get("groups", []):
+			specs.append_array(_marker_specs(grp))
 	var shown := mini(specs.size(), _markers.size())
-	var pulse := 0.22 + 0.16 * sin(_now * 3.4)
+	var intensity := 1.0 if is_prep else 0.45
+	var pulse := (0.28 + 0.16 * sin(_now * 3.4)) * intensity
+	var outer_r := minf(sim.spawn_radius, maxf(6.7, sim.grid.FieldRadius() * 0.78))
+	var inner_r := sim.center_radius + 0.22
+	var lane_len := maxf(1.2, outer_r - inner_r)
+
 	for i in _markers.size():
 		var marker: MeshInstance3D = _markers[i]
+		var lane: Dictionary = _route_lanes[i]
+		var lane_root: Node3D = lane["root"]
 		if i >= shown:
 			marker.visible = false
+			lane_root.visible = false
 			continue
 		var spec: Dictionary = specs[i]
 		var angle: float = spec["angle"]
-		var radius := minf(sim.spawn_radius, maxf(6.7, sim.grid.FieldRadius() * 0.72))
-		marker.position = Vector3(cos(angle) * radius, 0.5, sin(angle) * radius)
-		marker.visible = true
+		var dir_out := Vector2(cos(angle), sin(angle))
 		var is_boss := bool(spec.get("boss", false))
-		marker.scale = Vector3(1.5, 1.8, 1.5) if is_boss else Vector3.ONE
 		var col: Color = Palette.DANGER
 		if is_boss:
-			col = Color(1.0, 0.86, 0.45)
+			col = Color(1.0, 0.86, 0.42)
 		elif bool(spec["armored"]):
 			col = Palette.WARN
+
+		marker.position = Vector3(dir_out.x * outer_r, 0.56, dir_out.y * outer_r)
+		marker.visible = is_prep
+		marker.scale = Vector3(1.5, 1.8, 1.5) if is_boss else Vector3.ONE
 		var mat: StandardMaterial3D = _marker_mats[i]
 		mat.albedo_color = Color(col.r, col.g, col.b, pulse)
+
+		# 对齐从外圈刷怪点指向中央红圈的地面行进路线
+		var mid_r := (outer_r + inner_r) * 0.5
+		lane_root.visible = true
+		lane_root.position = Vector3(dir_out.x * mid_r, 0.048, dir_out.y * mid_r)
+		# 本地 +Z 指向中央 (-dir_out)
+		lane_root.rotation.y = atan2(-dir_out.x, -dir_out.y)
+
+		var line: MeshInstance3D = lane["line"]
+		line.scale = Vector3(1.6 if is_boss else 1.0, 1.0, lane_len)
+		var lmat: StandardMaterial3D = lane["line_mat"]
+		lmat.albedo_color = Color(col.r, col.g, col.b, (0.20 + 0.08 * sin(_now * 3.0)) * intensity)
+
+		var cmat: StandardMaterial3D = lane["chev_mat"]
+		cmat.albedo_color = Color(col.r, col.g, col.b, (0.58 + 0.22 * sin(_now * 4.2)) * intensity)
+		var chevs: Array = lane["chevrons"]
+		var flow_speed := 0.44 if is_boss else 0.58
+		for k in chevs.size():
+			var t := fmod(_now * flow_speed + float(k) / float(chevs.size()), 1.0)
+			var ch: Node3D = chevs[k]
+			ch.position = Vector3(0.0, 0.01, -lane_len * 0.5 + t * lane_len)
+			var edge_fade := clampf(minf(t * 5.0, (1.0 - t) * 5.0), 0.25, 1.0)
+			var s_sc := (1.35 if is_boss else 1.0) * edge_fade
+			ch.scale = Vector3(s_sc, 1.0, s_sc)
 
 
 func _marker_specs(grp: Dictionary) -> Array:
@@ -1746,6 +1895,7 @@ func _marker_specs(grp: Dictionary) -> Array:
 		for k in 4:
 			out.append({"angle": TAU * float(k) / 4.0, "armored": armored, "boss": boss})
 	else:
+		out.append({"angle": center, "armored": armored, "boss": boss})
 		out.append({"angle": center - deg_to_rad(arc) * 0.5, "armored": armored, "boss": boss})
 		out.append({"angle": center + deg_to_rad(arc) * 0.5, "armored": armored, "boss": boss})
 	return out
@@ -1884,39 +2034,46 @@ func _update_mystery_beacons() -> void:
 		var g: SimGhost = wanted[gid]
 		var marker: Node3D = _mystery_nodes.get(gid)
 		if marker == null or not is_instance_valid(marker):
-			marker = _make_mystery_beacon()
+			marker = _make_mystery_beacon(g)
 			add_child(marker)
 			_mystery_nodes[gid] = marker
 		marker.position = Vector3(g.base.x, sim.grid.LayerY(g.layer), g.base.y)
 		marker.visible = (not _slice_mode) or g.layer <= _active_layer
 		var lbl := marker.get_node_or_null("QLabel") as Label3D
 		if lbl != null:
-			lbl.position.y = 1.85 + bob
+			lbl.position.y = 1.65 + bob
 		var ring := marker.get_node_or_null("QRing") as MeshInstance3D
 		if ring != null:
 			ring.scale = Vector3(pulse, 1.0, pulse)
 
 
-func _make_mystery_beacon() -> Node3D:
+func _make_mystery_beacon(g: SimGhost) -> Node3D:
 	var root := Node3D.new()
 	var ring := MeshInstance3D.new()
 	ring.name = "QRing"
-	ring.mesh = _ring_mesh(0.46, 0.56, 28)
-	ring.material_override = Palette.Glow(Palette.WARN, 1.8)
+	ring.mesh = _ring_mesh(0.46, 0.54, 28)
+	ring.material_override = Palette.Glow(Palette.WARN, 1.5)
 	ring.position.y = 0.06
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(ring)
 
+	var tag_map := {
+		"waver": "翘脚鬼 · 顶脚立正",
+		"relay": "接力鬼 · 脉冲触发",
+		"hammer": "锤鬼 · 推背前砸",
+		"pendulum": "摆锤鬼 · 挨砸连发",
+		"anchor": "锚鬼 · 双支撑立正",
+	}
 	var lbl := Label3D.new()
 	lbl.name = "QLabel"
-	lbl.text = "？"
-	lbl.font_size = 76
-	lbl.pixel_size = 0.0085
-	lbl.position.y = 1.85
+	lbl.text = String(tag_map.get(g.type_id, String(g.def.get("name", g.type_id))))
+	lbl.font_size = 38
+	lbl.pixel_size = 0.0042
+	lbl.position.y = 1.65
 	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	lbl.modulate = Palette.WARN
-	lbl.outline_modulate = Color(0.04, 0.02, 0.06, 0.95)
-	lbl.outline_size = 14
+	lbl.modulate = Color(1.0, 0.90, 0.56)
+	lbl.outline_modulate = Color(0.02, 0.03, 0.05, 0.95)
+	lbl.outline_size = 10
 	lbl.no_depth_test = true
 	root.add_child(lbl)
 	return root
@@ -2013,6 +2170,26 @@ func _on_pulse(ghost_id: int, pos: Vector2, _amplitude: float, _period: float) -
 	if g != null:
 		col = Color(String(g.def.get("geometry", {}).get("glow", "#79d4ff")))
 		hy = sim.grid.LayerY(g.layer) + 0.075
+		# 接力鬼触发脉冲时，画出从最近活跃波源到它的紫色接力链光束
+		if g.IsRelay():
+			var best_src: SimGhost = null
+			var best_d := INF
+			for oid in sim.ghosts:
+				if oid == ghost_id:
+					continue
+				var og: SimGhost = sim.ghosts[oid]
+				if not og.standing and og.relay_active <= 0.0 and og.burst_active <= 0.0:
+					continue
+				var d := og.base.distance_to(g.base)
+				if d <= og.EffRange() + 0.2 and d < best_d:
+					best_d = d
+					best_src = og
+			if best_src != null:
+				_play_arc3(
+					Vector3(best_src.base.x, sim.grid.LayerY(best_src.layer) + 0.72, best_src.base.y),
+					Vector3(g.base.x, sim.grid.LayerY(g.layer) + 0.72, g.base.y),
+					Color(0.76, 0.62, 1.0), 0.42
+				)
 	_play_ring(pos, range_units, col, 0.82, hy)
 
 

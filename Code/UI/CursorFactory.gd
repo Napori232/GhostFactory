@@ -1,9 +1,9 @@
 class_name CursorFactory
 extends RefCounted
 ## 程序化生成独特的《鬼工厂》自定义鼠标指针（不依赖外部图片，替代系统默认白箭头）。
-## 支持 4 种语境光标：常规蓝图指针 / 凝视实体指针 / 搭建准星指针 / 手持鬼晶指针。
+## 支持 5 种语境光标：常规蓝图指针 / 凝视实体指针 / 搭建准星指针 / 手持鬼晶指针 / 拆除红叉指针。
 
-enum Kind { NORMAL, INSPECT, BUILD, CRYSTAL }
+enum Kind { NORMAL, INSPECT, BUILD, CRYSTAL, DISMANTLE }
 
 static var _cache: Dictionary = {}
 static var _current: int = -1
@@ -60,6 +60,9 @@ static func _get_or_build(kind: int) -> Dictionary:
 			_draw_dart(img, Color(0.38, 0.95, 0.84, 1.0), Color(0.03, 0.09, 0.11, 0.95), Color(0.88, 1.0, 0.98, 1.0))
 			_draw_crystal(img, 20.0, 21.0, Color(0.36, 0.98, 0.86, 0.98), Color(0.88, 1.0, 0.98, 1.0))
 			hot = Vector2(3, 3)
+		Kind.DISMANTLE:
+			_draw_dismantle(img, Color(0.98, 0.34, 0.34, 1.0), Color(0.08, 0.02, 0.02, 0.92))
+			hot = Vector2(15, 15)
 	var tex := ImageTexture.create_from_image(img)
 	var res := {"tex": tex, "hot": hot}
 	_cache[kind] = res
@@ -111,6 +114,25 @@ static func _draw_reticle(img: Image, col: Color, shadow: Color) -> void:
 			if on_h or on_v:
 				img.set_pixel(x, y, col)
 	_draw_dot(img, 15.5, 15.5, 1.8, Color(0.92, 1.0, 0.98, 1.0))
+
+
+## 拆除态醒目红叉圆框光标（中心热点 15,15）。
+static func _draw_dismantle(img: Image, col: Color, shadow: Color) -> void:
+	var c := Vector2(15.5, 15.5)
+	_draw_ring(img, c.x, c.y, 9.8, 11.4, col)
+	for y in 32:
+		for x in 32:
+			var p := Vector2(float(x) + 0.5, float(y) + 0.5)
+			var dx := p.x - c.x
+			var dy := p.y - c.y
+			if absf(dx) <= 6.2 and absf(dy) <= 6.2:
+				var d1 := absf(dx - dy) * 0.7071
+				var d2 := absf(dx + dy) * 0.7071
+				var md := minf(d1, d2)
+				if md <= 1.25:
+					img.set_pixel(x, y, col)
+				elif md <= 2.15:
+					img.set_pixel(x, y, shadow)
 
 
 static func _draw_ring(img: Image, cx: float, cy: float, r_in: float, r_out: float, col: Color) -> void:

@@ -1,17 +1,18 @@
 {
   "id": "01",
   "name": "第一夜 · 启机与自转",
-  "subtitle": "破译翘脚鬼 · 同相清场线 · 搭建第一条自动换晶线",
-  "badge": "启蒙 · 早期自动化",
+  "subtitle": "顶脚立正 · 同相清场线 · 传送带与装卸臂自转闭环",
+  "badge": "启蒙 · 轨道自转",
   "featured_ghosts": ["waver"],
   "next_level": "02",
+  "max_layers": 1,
   "grid": { "w": 13, "h": 13 },
   "buildable": { "x": 1, "y": 1, "w": 11, "h": 11 },
   "center_radius": 1.6,
   "spawn_radius": 8.0,
   "max_breaches": 10,
-  "budget": 50,
-  "unlocks": ["waver", "pusher", "hand", "crystal"],
+  "budget": 54,
+  "unlocks": ["waver", "pusher", "belt", "arm", "crystal"],
   "initial": [
     { "kind": "ghost", "type": "waver", "cell": [3, 8], "facing": 0 }
   ],
@@ -21,12 +22,13 @@
     { "cell": [3, 6], "charge": 0 }
   ],
   "hints": [
-    { "when": "lab_prep", "text": "试机阶段（物理实时运转，无敌人催促）：给翘脚鬼装上顶足机关并插晶，也可放搬运手试跑自动换晶，准备好按 F 开波！" },
-    { "when": "no_mechanism", "text": "把一台顶足机关摆到翘脚鬼翘起的那只脚边（悬停自动对准，R 可微调），它才顶得到。" },
-    { "when": "no_power", "text": "机关要电：按住充能鬼晶拖进机关槽里，或直接摆一台「搬运手」帮你自动换晶。" },
-    { "when": "resonance", "text": "两只同频鬼已叠出清场线；补到三只同拍脉冲，整台机器会打出共振波段。" },
-    { "when": "ghost_idle", "text": "鬼自己不会动。顶到它立正，它才会按自己的周期发脉冲。" },
-    { "when": "default", "text": "清波后已解锁传送带与装卸臂：把供能做成自转产线，告别拼手速手搬！" }
+    { "when": "lab_prep", "text": "试机阶段：先用顶足机关扶正翘脚鬼并插晶，再用传送带 + 装卸臂搭出一条自动换晶回路，准备好按 F 开波。" },
+    { "when": "no_mechanism", "text": "把顶足机关摆到翘脚鬼翘起那只脚旁（悬停自动对准，R 可微调），顶脚才立正、推背反会倒。" },
+    { "when": "no_power", "text": "把亮青色充能鬼晶拖进机关槽里，即可通电发力。" },
+    { "when": "no_belt", "text": "试试拖铺一条回环传送带（B）配合装卸臂（N）：空晶上带绕经脉冲自动充能，再被臂塞回机关！" },
+    { "when": "resonance", "text": "两只同频鬼已叠出金白清场线；三只同拍脉冲还能触发全场共振。" },
+    { "when": "ghost_idle", "text": "鬼自己不会动。顶起它的翘脚直到立正，才会按周期发出脉冲。" },
+    { "when": "default", "text": "清波后已解锁长撬机关（一杆顶两鬼）。把轨道与装卸臂连成闭环，让整座工场自己运转。" }
   ],
   "waves": [
     {
@@ -58,9 +60,9 @@
     }
   ],
   "rewards": [
-    { "budget": 24, "unlock": "belt" },
-    { "budget": 26, "unlock": "arm" },
+    { "budget": 26, "unlock": "crank" },
     { "budget": 28 },
+    { "budget": 30 },
     { "budget": 24 }
   ]
 }

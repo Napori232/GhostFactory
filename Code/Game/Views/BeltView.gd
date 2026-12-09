@@ -68,14 +68,20 @@ func _build(b: SimBelt) -> void:
 		rail.position = Vector3(0.45 * side, 0.12, 0)
 		add_child(rail)
 
+	# 滚动方向箭头（V 形人字标沿 +Z 推进，任意视角一眼辨认传送带流向）
+	var wing_mesh := BoxMesh.new()
+	wing_mesh.size = Vector3(0.36, 0.045, 0.08)
 	for i in _count:
-		var slat := MeshInstance3D.new()
-		var slat_mesh := BoxMesh.new()
-		slat_mesh.size = Vector3(0.74, 0.05, 0.10)
-		slat.mesh = slat_mesh
-		slat.material_override = _slat_mat
-		add_child(slat)
-		_slats.append(slat)
+		var chevron := Node3D.new()
+		for side in [-1.0, 1.0]:
+			var wing := MeshInstance3D.new()
+			wing.mesh = wing_mesh
+			wing.material_override = _slat_mat
+			wing.position = Vector3(0.13 * side, 0.0, -0.07)
+			wing.rotation.y = 0.64 * side
+			chevron.add_child(wing)
+		add_child(chevron)
+		_slats.append(chevron)
 
 
 func _build_elevator(base_color: Color) -> void:
@@ -146,13 +152,13 @@ func Sync(sim: Sim, now: float, dt: float) -> void:
 		var span := 0.86
 		for i in _slats.size():
 			var t := fmod(float(i) / float(_slats.size()) + _offset, 1.0)
-			var slat: MeshInstance3D = _slats[i]
-			slat.position = Vector3(0, 0.11, -span * 0.5 + span * t)
+			var slat: Node3D = _slats[i]
+			slat.position = Vector3(0, 0.115, -span * 0.5 + span * t)
 
 	var loaded := not b.items.is_empty()
-	var pulse := 0.22 if _is_elevator else 0.0
+	var pulse := 0.35 if _is_elevator else 0.28
 	if loaded:
-		pulse = 0.65 + 0.28 * sin(now * 6.0)
+		pulse = 0.72 + 0.28 * sin(now * 6.0)
 	if _slat_mat != null:
 		_slat_mat.emission_energy_multiplier = pulse
 	if _base_mat != null:

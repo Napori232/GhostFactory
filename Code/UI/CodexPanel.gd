@@ -53,7 +53,7 @@ func Refresh() -> void:
 		"ghosts":
 			_fill_catalog_kinds(["ghost"])
 		"machines":
-			_fill_catalog_kinds(["mechanism", "belt", "swapper", "crystal"])
+			_fill_catalog_kinds(["mechanism", "deck", "belt", "swapper", "crystal"])
 		"enemies":
 			_fill_enemies()
 
@@ -87,7 +87,7 @@ func _build() -> void:
 	var title := _label("工场手记", 26, Palette.TEXT, true)
 	title.add_theme_font_override("font", ThemeFactory.DisplayFont())
 	head.add_child(title)
-	_count_label = _label("已收录规律  0 / 8", 13, Palette.ACCENT, true)
+	_count_label = _label("已收录规律  0 / %d" % Codex.Total(), 13, Palette.ACCENT, true)
 	_count_label.add_theme_font_override("font", ThemeFactory.MonoFont())
 	_count_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_count_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -105,7 +105,7 @@ func _build() -> void:
 	col.add_child(tabs)
 	var tab_specs := [
 		["discoveries", "发现录 · 物理规律"],
-		["ghosts", "怪机器 · 鬼 (10)"],
+		["ghosts", "怪机器 · 鬼 (%d)" % Codex.GhostTotal()],
 		["machines", "机关 · 物流 · 容器"],
 		["enemies", "外敌 · 魅"],
 	]
@@ -238,7 +238,7 @@ func _summary_stats(kind: String, def: Dictionary) -> String:
 			]
 			var gk := String(def.get("kind", "tilt"))
 			if gk == "multi":
-				s += " · 需 %d 个支撑（可用长撬+顶足或撑鬼）" % int(def.get("tilt", {}).get("contacts_required", 2))
+				s += " · 需 %d 个支撑（可用长撬+顶足或底层顶升机+同层机关）" % int(def.get("tilt", {}).get("contacts_required", 2))
 			elif gk == "relay":
 				s += " · 被脉冲扫到后 %.2fs 中继再发" % float(def.get("relay", {}).get("delay", 0.12))
 			elif gk == "topple":
@@ -253,27 +253,23 @@ func _summary_stats(kind: String, def: Dictionary) -> String:
 			var base := "每 %.1fs 耗 %.0f 鬼能" % [float(def.get("push_period", 2.0)), float(def.get("energy_per_push", 1.0))]
 			match eff:
 				"push":
-					return base + " · 顶脚压直鬼，顶身推倒鬼（对锤鬼须顶身）"
+					return base + " · 顶脚压直鬼，推背击倒锤鬼"
 				"crank":
 					return base + " · 沿朝向 %.1f 格线段同时顶住多只鬼" % float(def.get("reach", 2.3))
-				"tune":
-					return base + " · 把半径 %.1f 格内的鬼统一改频为 %.2fs" % [float(def.get("effect_radius", 5.5)), float(def.get("target_period", 2.0))]
-				"amp":
-					return base + " · 放大半径 %.1f 格内鬼的振幅 ×%.2f" % [float(def.get("effect_radius", 4.5)), float(def.get("amplitude_mult", 1.45))]
-				"reach":
-					return base + " · 延长半径 %.1f 格内鬼的射程 ×%.2f" % [float(def.get("effect_radius", 5.0)), float(def.get("range_mult", 1.55))]
+				"lift":
+					return base + " · 穿透上方龙门机架垂直顶升上层鬼（计入多点支撑）"
 			return base
+		"deck":
+			return "高架承重平台 · 叠建 L1/L2 立体机关 · 绝不阻塞底层物流与顶升机"
 		"belt":
-			return "单向 %.1f 格/秒 · 容量 %d 颗 · 带面上的晶可被脉冲充能 · 按住拖拽可连续铺设" % [
-				float(def.get("speed", 1.0)), int(def.get("capacity", 1)),
+			if int(def.get("vertical", 0)) > 0:
+				return "垂直向上 %.1f 格/秒 · 容量 %d · 将鬼晶直送高一层" % [float(def.get("speed", 1.4)), int(def.get("capacity", 2))]
+			return "单向 %.1f 格/秒 · 容量 %d 颗 · 带面上的晶可被脉冲充能 · 按住拖拽连续铺设" % [
+				float(def.get("speed", 1.4)), int(def.get("capacity", 2)),
 			]
 		"swapper":
-			if String(def.get("source", "ground")) == "belt":
-				return "每 %.1fs 一次（抽 %.0f 能）· 青箭正前方取料、琥珀背后送回程带 · 一拍完成换晶不断电" % [
-					float(def.get("swap_period", 1.1)), float(def.get("drain", 1.0)),
-				]
-			return "每 %.1fs 一次（抽 %.0f 能）· 自动把附近地上充能晶换进缺电机关" % [
-				float(def.get("swap_period", 2.5)), float(def.get("drain", 1.0)),
+			return "每 %.1fs 一次（抽 %.0f 能）· 青箭从前带取满晶塞机关，琥珀吐空晶回后带 · 换料不断电" % [
+				float(def.get("swap_period", 1.0)), float(def.get("drain", 1.0)),
 			]
 		"crystal":
 			return "容量 %.0f 单位 · 只存鬼能、外壳永久保留 · 拖到满槽机关可直接一键互换" % float(def.get("capacity", 5.0))

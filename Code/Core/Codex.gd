@@ -25,17 +25,17 @@ const GHOST_MYSTERIES := {
 	},
 	"relay": {
 		"peek": "环状机身 · 无翘脚",
-		"clue_short": "机关推它无效 · 似乎感应脉冲",
+		"clue_short": "机关推它无效 · 感应脉冲接力",
 		"parsed": "免机关 · 脉冲扫过自动接力",
 		"riddle": "通电机关抵在它身旁毫无反应，它甚至没有翘起的脚……它究竟在听谁的动静？",
 		"summary": "完全不用机关 · 被任何脉冲扫到后 0.12s 自动再发一波，可连成跨场脉冲链。",
 	},
 	"hammer": {
 		"peek": "前倾重锤 · 易失稳",
-		"clue_short": "扶正无声 · 顺倾斜推背倒下",
-		"parsed": "推倒砸邻格 · 砸脚立/砸身倒",
+		"clue_short": "扶正无声 · 推背倒下砸邻格",
+		"parsed": "推倒砸邻格 · 高空可俯砸",
 		"riddle": "试着把它扶正，它却一声不吭。如果顺着它倾斜的方向、从它背后狠狠推倒呢？",
-		"summary": "倾倒触发 · 顶其背后推倒时会重锤砸向前方邻格并放出强脉冲（砸脚助立、砸身推倒）。",
+		"summary": "倾倒触发 · 从背后推倒时会重锤砸向前方邻格并放出强脉冲（高层可 1.45× 俯砸低层）。",
 	},
 	"pendulum": {
 		"peek": "静悬钟摆 · 无自驱",
@@ -47,44 +47,9 @@ const GHOST_MYSTERIES := {
 	"anchor": {
 		"peek": "双足巨躯 · 两盏指示灯",
 		"clue_short": "单机关顶不起 · 需两处支撑",
-		"parsed": "双撑立正 · 振1.6 单体破清场",
+		"parsed": "双撑立正 · 振2.3 单体破清场",
 		"riddle": "一台顶足或长撬使尽全力，它依然纹丝不动——仔细看它底座的两盏指示灯。",
-		"summary": "双支撑巨鬼 · 必须同时有两个支撑（双机关或机关+撑鬼）才立正，单只振幅即破清场线。",
-	},
-	"prop": {
-		"peek": "厚背支架体 · 2.0s拍",
-		"clue_short": "独站无声 · 摆在倒向邻鬼前",
-		"parsed": "承重发波 · 替邻鬼当一处支撑",
-		"riddle": "就算把它顶得笔直，它也沉默不语。摆在某只快要倒下的邻鬼身前试试？",
-		"summary": "承重触发 · 独自立正不响；撑住倒向它的邻鬼时既替对方提供支撑，自己也随承重发脉冲。",
-	},
-	"toll": {
-		"peek": "重鸣巨钟 · 3.2s 慢拍",
-		"clue_short": "异频难叠加 · 可被节拍机改频",
-		"parsed": "调至2.0s叠波 · 振1.4 距6.5",
-		"riddle": "它的拍子格外沉重（3.2 秒一次），和 2.0 秒的鬼怎么都叠不出亮白清场区……",
-		"summary": "异频巨钟 · 固有周期 3.2s，需配合节拍机关统一周期，方可与其他鬼相干叠波。",
-	},
-	"hum": {
-		"peek": "薄场急拍 · 1.5s 高频",
-		"clue_short": "伤害低 · 旁边的空晶充能飞快",
-		"parsed": "供能心脏 · 每发充 2 晶×3 单位",
-		"riddle": "它的场很薄，却响得又密又急——把几颗空鬼晶摆在它周围看看电量变化。",
-		"summary": "高频鬼能泵 · 每次脉冲同时充能 2 颗晶 × 3 单位，是自持自动化产线的能量心脏。",
-	},
-	"lantern": {
-		"peek": "超远微光 · 8.5 格覆场",
-		"clue_short": "单发不破线 · 专垫远处边缘波",
-		"parsed": "超远补波 · 振0.6 距8.5 垫清场",
-		"riddle": "振幅远低于伤害线，单看几乎毫无杀伤力，但它的光圈覆盖了大半张地图……",
-		"summary": "超远距补波 · 单发仅 0.6 振幅，但 8.5 格射程能把远处清场边缘垫高越线。",
-	},
-	"swing": {
-		"peek": "高频摆臂 · 1.0s 快拍",
-		"clue_short": "双倍速脉冲 · 与 2.0s 鬼异频",
-		"parsed": "1.0s快拍 · 双摆臂或节拍同步",
-		"riddle": "它的摆速比翘脚鬼快整整一倍（1.0 秒一拍），和 2.0 秒鬼放在一起却叠不亮……",
-		"summary": "快拍摆臂 · 1.0s 高频双倍速脉冲，可双摆臂近距叠加，或由节拍机关同步进主网。",
+		"summary": "双支撑巨鬼 · 必须同时有两个支撑（双机关或顶升机+顶足）才立正，单只振幅即破清场线。",
 	},
 }
 
@@ -110,26 +75,14 @@ const DISCOVERIES := [
 	{
 		"id": "auto_logistics",
 		"title": "自持产线",
-		"clue": "手搬总是慢一步；让轨道和机械臂替你跑腿。",
-		"detail": "用搬运手、传送带或装卸臂完成自动换晶/送料。去程带与回程带反向配合，能让庞大机器永远不饿死。",
-	},
-	{
-		"id": "tune_sync",
-		"title": "异频调谐",
-		"clue": "不同周期的鬼各唱各的调，除非有人替它们打同一个拍子。",
-		"detail": "给节拍机关通电并覆盖一只不同周期的鬼（如 3.2s 的守夜钟），把它改写成 2.0s 周期，从而与其他鬼相干叠加。",
-	},
-	{
-		"id": "brace_support",
-		"title": "以鬼撑鬼",
-		"clue": "撑鬼不靠自己发力，但它能替邻鬼扛住一边。",
-		"detail": "让撑鬼立正并撑住一只倒向它的邻鬼。撑鬼的支撑直接计入锚鬼所需的双支撑，还能持续压脚助其立正。",
+		"clue": "手搬总是慢一步；让传送带与装卸臂替你跑腿。",
+		"detail": "用传送带与装卸臂完成自动换晶/送料。空晶随轨道绕经脉冲区充能，再被装卸臂塞回机关，整座机器便可永动自转。",
 	},
 	{
 		"id": "hammer_chain",
 		"title": "机巧联动",
 		"clue": "倒下的鬼不是废物——它砸向哪一格，哪一格就吃一记冲量。",
-		"detail": "触发鬼对鬼的物理砸击（如顶足推倒锤鬼砸向摆锤鬼）。砸脚帮对方立正，砸身把对方推倒，可形成机械连锁。",
+		"detail": "触发鬼对鬼的物理砸击（如顶足推倒锤鬼砸向摆锤鬼，或二层锤鬼高空俯砸一层）。砸脚帮对方立正，砸身把对方推倒。",
 	},
 	{
 		"id": "outlaw_annex",
@@ -170,28 +123,31 @@ var ghost_intel: Dictionary = {}  # type_id -> int (0=未接触, 1=初析观察,
 ## 从存档数组初始化已发现集合。
 func LoadList(list: Array) -> void:
 	discovered.clear()
+	var valid_disc := {}
+	for entry in DISCOVERIES:
+		valid_disc[String(entry.get("id", ""))] = true
 	for id in list:
 		var s := String(id)
-		if not s.is_empty():
+		if valid_disc.has(s):
 			discovered[s] = true
 
 
-## 从存档数组初始化已破译的怪机器集合。
+## 从存档数组初始化已破译的怪机器集合（自动过滤已精简的旧版条目）。
 func LoadGhostList(list: Array) -> void:
 	discovered_ghosts.clear()
 	for id in list:
 		var s := String(id)
-		if not s.is_empty():
+		if GHOST_MYSTERIES.has(s):
 			discovered_ghosts[s] = true
 			ghost_intel[s] = 2
 
 
-## 从存档字典初始化渐进解析阶段（0 / 1 / 2）。
+## 从存档字典初始化渐进解析阶段（0 / 1 / 2，自动过滤已精简的旧版条目）。
 func LoadGhostIntel(map: Dictionary) -> void:
 	ghost_intel.clear()
 	for k in map.keys():
 		var s := String(k)
-		if not s.is_empty():
+		if GHOST_MYSTERIES.has(s):
 			var st := clampi(int(map[k]), 0, 2)
 			if st > 0:
 				ghost_intel[s] = st
@@ -341,12 +297,6 @@ func Bind(sim: Sim) -> void:
 			var g: SimGhost = s.ghosts.get(gid)
 			if g != null:
 				c.UnlockGhost(g.type_id)
-				if g.period_override > 0.0 and absf(g.period_override - g.pulse_period) > 0.05:
-					c.Unlock("tune_sync")
-				if g.IsBrace() and g.support_load > 0:
-					c.Unlock("brace_support")
-			if not s.links.is_empty():
-				c.Unlock("brace_support")
 	)
 	sim.events.GhostStood.connect(func(gid: int):
 		var c: Codex = weak_self.get_ref() as Codex

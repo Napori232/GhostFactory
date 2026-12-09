@@ -1,104 +1,105 @@
 class_name Behemoth
 extends RefCounted
-## 「庞然大物」参考解：一台跨 15×15 格、靠传送带 + 装卸臂自持运转的机器。
-##
-## 它不是关卡里的预置内容，而是**内容上限的证明**：
-## 用 Data 里那些各自简单的鬼 / 机关 / 带子 / 臂，按正确的位置拼起来，
-## 就能得到一台不需要玩家插手、持续发电、持续清场的装置。
-##
-## 结构（俯视，y 向下）：
-##
-##   核心（y=9..13）        一个十字：锚鬼 / 翘脚鬼 ×2 / 守夜钟
-##     · 每只鬼的脚边一台机关；一台装卸臂同时照看 5 台
-##     · 锚鬼要「长撬 + 顶足」两个支撑点才立正
-##     · 节拍机关把守夜钟的 3.2 秒改写成 2.0 → 四只鬼同相叠加
-##     · 共鸣腔放大振幅、传声筒拉长射程 → 清场线盖住一大片
-##     · 接力鬼站在外圈，被脉冲扫到后再响一次，把场往外推
-##
-##   产线（x=10 / x=12，y=12..16）
-##     · 去程快带：把充能的鬼晶从「鬼屋」送到核心
-##     · 回程带：把核心用空的晶送回「鬼屋」重新充
-##     · 装卸臂有朝向：只吃正前方的带子，只把空晶放到背后的带子
-##
-##   鬼屋（y=16..18）
-##     · 两只低鸣鬼 + 两台顶足机关：鬼能泵
-##     · 一台装卸臂：换泵的晶、卸回程带、把充好的晶送上带
-##
-## Build() 会先把领地扩到 15×15（代表玩家已经守过好几波），
-## 然后把整台机器一次建好；测试与 --dev-behemoth 共用。
+## 「庞然大物」参考解：一台靠「传送带闭环 + 装卸臂 + Z 轴双层叠构」100% 自持运转的立体机器。
+## 仅使用精简后的核心图纸（翘脚鬼 / 接力鬼 / 顶足机关 / 龙门机架 / 传送带 / 装卸臂 / 鬼晶），
+## 证明在删除搬运手后，纯物理轨道闭环即可让多层大型工场永动清场。
 
 static func Build(sim: Sim) -> Dictionary:
 	var failed: Array = []
 	var built: Array = []
 	sim.ExpandTerritory(5)
-	sim.economy.budget = maxi(sim.economy.budget, 1200)
-	for id in ["anchor", "toll", "waver", "hum", "relay"]:
+	sim.economy.budget = maxi(sim.economy.budget, 800)
+	for id in ["waver", "relay", "anchor", "pusher", "crank", "lifter", "gantry", "belt", "elevator", "arm", "crystal"]:
 		sim.economy.Unlock(id)
-	for id in ["crank", "tuner", "amp", "reach"]:
-		sim.economy.Unlock(id)
-	for id in ["belt", "express", "arm"]:
-		sim.economy.Unlock(id)
-	# 把关卡自带的起手装置拆掉（退款），让机器从干净的领地中心长出来。
 	_clear_field(sim)
 
-	# ---- 核心：四只鬼围着一台装卸臂 ----
-	_ghost(sim, "anchor", Vector2i(9, 11), 0, built, failed)
-	_ghost(sim, "waver", Vector2i(13, 11), 2, built, failed)
-	_ghost(sim, "waver", Vector2i(11, 9), 1, built, failed)
-	_ghost(sim, "toll", Vector2i(11, 13), 3, built, failed)
-	_mech(sim, "pusher", Vector2i(10, 11), 2, built, failed)
-	_mech(sim, "pusher", Vector2i(12, 11), 0, built, failed)
-	_mech(sim, "pusher", Vector2i(11, 10), 3, built, failed)
-	_mech(sim, "pusher", Vector2i(11, 12), 1, built, failed)
-	# 锚鬼的第二个支撑点：一根从西边伸过来的长撬
-	_mech(sim, "crank", Vector2i(8, 11), 0, built, failed)
-	# 核心的一只臂：正前方是去程带，背后是回程带
-	_swapper(sim, "arm", Vector2i(11, 11), 2, built, failed)
+	var cx := int(sim.grid.width / 2)
+	var cy := int(sim.grid.height / 2)
 
-	# ---- 核心外的三台「改鬼」机关 ----
-	_mech(sim, "tuner", Vector2i(12, 9), 0, built, failed)
-	_mech(sim, "amp", Vector2i(11, 8), 0, built, failed)
-	_mech(sim, "reach", Vector2i(13, 9), 0, built, failed)
-	_swapper(sim, "arm", Vector2i(12, 8), 1, built, failed)
+	# ---- 核心 L0：三只翘脚鬼围着中央装卸臂 ----
+	_ghost(sim, "waver", Vector2i(cx - 2, cy), 0, 0, built, failed)
+	_mech(sim, "pusher", Vector2i(cx - 1, cy), 2, 0, built, failed)
 
-	# ---- 两条带子：去程（快带，向北）与回程（带，向南） ----
-	for y in range(12, 17):
-		_belt(sim, "express", Vector2i(10, y), 3, built, failed)
-		_belt(sim, "belt", Vector2i(12, y), 1, built, failed)
+	_ghost(sim, "waver", Vector2i(cx - 1, cy - 2), 1, 0, built, failed)
+	_mech(sim, "pusher", Vector2i(cx - 1, cy - 1), 3, 0, built, failed)
 
-	# ---- 鬼屋：两台鬼能泵 ----
-	_ghost(sim, "hum", Vector2i(9, 17), 0, built, failed)
-	_ghost(sim, "hum", Vector2i(13, 17), 2, built, failed)
-	_mech(sim, "pusher", Vector2i(10, 17), 2, built, failed)
-	_mech(sim, "pusher", Vector2i(12, 17), 0, built, failed)
-	_swapper(sim, "arm", Vector2i(11, 17), 3, built, failed)
+	_ghost(sim, "waver", Vector2i(cx - 1, cy + 2), 3, 0, built, failed)
+	_mech(sim, "pusher", Vector2i(cx - 1, cy + 1), 1, 0, built, failed)
 
-	# ---- 接力鬼：把清场区往外推 ----
-	_ghost(sim, "relay", Vector2i(16, 11), 0, built, failed)
+	# ---- 核心 L1 立体叠构（若地图支持多层）：机架上方叠一只二层翘脚鬼 + 二层顶足，由底层装卸臂跨层换晶！ ----
+	if sim.grid.max_layers >= 2:
+		_deck(sim, "gantry", Vector2i(cx, cy), 1, built, failed)
+		_deck(sim, "gantry", Vector2i(cx - 1, cy), 1, built, failed)
+		_ghost(sim, "waver", Vector2i(cx, cy), 2, 1, built, failed)
+		_mech(sim, "pusher", Vector2i(cx - 1, cy), 0, 1, built, failed)
+	else:
+		# 纯平面地图时再补北侧一对鬼
+		_ghost(sim, "waver", Vector2i(cx + 1, cy - 2), 1, 0, built, failed)
+		_mech(sim, "pusher", Vector2i(cx + 1, cy - 1), 3, 0, built, failed)
 
-	# ---- 初始存货：相当于玩家攒下的一批充能晶 ----
-	# 核心过道（装卸臂伸手可及，也在鬼的脉冲范围里）
-	for cell in [Vector2i(10, 10), Vector2i(12, 10), Vector2i(9, 10), Vector2i(13, 10),
-			Vector2i(9, 12), Vector2i(13, 12)]:
-		_crystal(sim, "crystal", cell, 5.0, built, failed)
-	# 改鬼机关的供料池
-	for cell in [Vector2i(11, 7), Vector2i(12, 7), Vector2i(13, 7), Vector2i(10, 8), Vector2i(13, 8)]:
-		_crystal(sim, "crystal", cell, 5.0, built, failed)
-	# 鬼屋的充电池：两只泵各占一颗，剩下的在池子里被反复充放
-	for cell in [Vector2i(11, 16), Vector2i(11, 18), Vector2i(12, 18), Vector2i(9, 16), Vector2i(9, 18)]:
-		_crystal(sim, "crystal", cell, 5.0, built, failed)
+	# ---- 中央装卸臂：面朝北侧来料带 (cx, cy-1)，背朝南侧回程带 (cx, cy+1) ----
+	_swapper(sim, "arm", Vector2i(cx, cy), 3, 0, built, failed)
+
+	# ---- 东侧 7 格自充能闭环轨道：(cx,cy+1) 接空晶 → 东绕经脉冲区自动充能 → 回到 (cx,cy-1) 正前待换 ----
+	_belt(sim, "belt", Vector2i(cx, cy + 1), 0, 0, built, failed)
+	_belt(sim, "belt", Vector2i(cx + 1, cy + 1), 0, 0, built, failed)
+	_belt(sim, "belt", Vector2i(cx + 2, cy + 1), 3, 0, built, failed)
+	_belt(sim, "belt", Vector2i(cx + 2, cy), 3, 0, built, failed)
+	_belt(sim, "belt", Vector2i(cx + 2, cy - 1), 2, 0, built, failed)
+	_belt(sim, "belt", Vector2i(cx + 1, cy - 1), 2, 0, built, failed)
+	_belt(sim, "belt", Vector2i(cx, cy - 1), 1, 0, built, failed)
+
+	# ---- 外圈接力鬼：免机关把清场波向外推一圈 ----
+	if sim.CanBuildAt(Vector2i(cx + 4, cy)):
+		_ghost(sim, "relay", Vector2i(cx + 4, cy), 0, 0, built, failed)
+	if sim.CanBuildAt(Vector2i(cx - 4, cy)):
+		_ghost(sim, "relay", Vector2i(cx - 4, cy), 0, 0, built, failed)
+
+	# ---- 预填初始满电鬼晶：每台机关先给一颗起步，带面上再循环 6 颗 ----
+	for mid in sim.mechanisms.keys():
+		var m: SimMechanism = sim.mechanisms[mid]
+		var seed_cell := Vector2i(cx, cy - 2)
+		var cr := sim.Build("crystal", "crystal", seed_cell, 0, 0)
+		if bool(cr.get("ok", false)):
+			var cid := int(cr["id"])
+			var c: SimCrystal = sim.crystals.get(cid)
+			if c != null:
+				c.charge = c.capacity
+			if bool(sim.PickCrystal(seed_cell, 0).get("ok", false)):
+				sim.InsertHeld(m.cell, m.layer)
+			built.append("crystal")
+
+	# 往闭环带面上直接放 6 颗周转满晶
+	var loop_cells := [
+		Vector2i(cx, cy - 1), Vector2i(cx + 1, cy - 1), Vector2i(cx + 2, cy - 1),
+		Vector2i(cx + 2, cy), Vector2i(cx + 2, cy + 1), Vector2i(cx + 1, cy + 1),
+	]
+	for bcell in loop_cells:
+		var tmp_cell := Vector2i(cx, cy - 2)
+		var cr2 := sim.Build("crystal", "crystal", tmp_cell, 0, 0)
+		if bool(cr2.get("ok", false)):
+			var cid2 := int(cr2["id"])
+			var c2: SimCrystal = sim.crystals.get(cid2)
+			if c2 != null:
+				c2.charge = c2.capacity
+			if bool(sim.PickCrystal(tmp_cell, 0).get("ok", false)):
+				sim.DropHeld(bcell, 0)
+			built.append("crystal")
+
 	return {"built": built.size(), "failed": failed}
 
 
-## 拆掉场上已有的东西（起手装置），退款，回到空地。
 static func _clear_field(sim: Sim) -> void:
-	var cells: Array = sim.cells.keys()
-	for cell in cells:
-		if sim.cells.has(cell):
-			sim.RemoveAt(cell, true)
+	for layer in range(sim.grid.max_layers - 1, -1, -1):
+		for k in sim.cells_3d.keys():
+			if k.z == layer and sim.cells_3d.has(k):
+				sim.RemoveAt(Vector2i(k.x, k.y), true, layer)
+	for layer in range(sim.grid.max_layers - 1, 0, -1):
+		for k in sim.deck_cells.keys():
+			if k.z == layer and sim.deck_cells.has(k):
+				sim.RemoveDeckAt(Vector2i(k.x, k.y), layer)
 
 
-## 机器当前状态的读数。测试与 dev 场景共用。
 static func Report(sim: Sim) -> Dictionary:
 	var standing := 0
 	var pulses := 0
@@ -167,36 +168,28 @@ static func _charge_of(sim: Sim, m: SimMechanism) -> float:
 	return c.charge if c != null else 0.0
 
 
-static func _ghost(sim: Sim, type_id: String, cell: Vector2i, facing: int, built: Array, failed: Array) -> void:
-	_try(sim, "ghost", type_id, cell, facing, built, failed)
+static func _ghost(sim: Sim, type_id: String, cell: Vector2i, facing: int, layer: int, built: Array, failed: Array) -> void:
+	_try(sim, "ghost", type_id, cell, facing, layer, built, failed)
 
 
-static func _mech(sim: Sim, type_id: String, cell: Vector2i, facing: int, built: Array, failed: Array) -> void:
-	_try(sim, "mechanism", type_id, cell, facing, built, failed)
+static func _mech(sim: Sim, type_id: String, cell: Vector2i, facing: int, layer: int, built: Array, failed: Array) -> void:
+	_try(sim, "mechanism", type_id, cell, facing, layer, built, failed)
 
 
-static func _swapper(sim: Sim, type_id: String, cell: Vector2i, facing: int, built: Array, failed: Array) -> void:
-	_try(sim, "swapper", type_id, cell, facing, built, failed)
+static func _deck(sim: Sim, type_id: String, cell: Vector2i, layer: int, built: Array, failed: Array) -> void:
+	_try(sim, "deck", type_id, cell, 0, layer, built, failed)
 
 
-static func _belt(sim: Sim, type_id: String, cell: Vector2i, facing: int, built: Array, failed: Array) -> void:
-	_try(sim, "belt", type_id, cell, facing, built, failed)
+static func _swapper(sim: Sim, type_id: String, cell: Vector2i, facing: int, layer: int, built: Array, failed: Array) -> void:
+	_try(sim, "swapper", type_id, cell, facing, layer, built, failed)
 
 
-static func _crystal(sim: Sim, type_id: String, cell: Vector2i, charge: float, built: Array, failed: Array) -> void:
-	var r := sim.Build("crystal", type_id, cell)
-	if not bool(r.get("ok", false)):
-		failed.append("crystal/%s@%s:%s" % [type_id, str(cell), String(r.get("reason", ""))])
-		return
-	var id := int(r["id"])
-	var c: SimCrystal = sim.crystals.get(id)
-	if c != null:
-		c.charge = clampf(charge, 0.0, c.capacity)
-	built.append("crystal")
+static func _belt(sim: Sim, type_id: String, cell: Vector2i, facing: int, layer: int, built: Array, failed: Array) -> void:
+	_try(sim, "belt", type_id, cell, facing, layer, built, failed)
 
 
-static func _try(sim: Sim, kind: String, type_id: String, cell: Vector2i, facing: int, built: Array, failed: Array) -> void:
-	var r := sim.Build(kind, type_id, cell, facing)
+static func _try(sim: Sim, kind: String, type_id: String, cell: Vector2i, facing: int, layer: int, built: Array, failed: Array) -> void:
+	var r := sim.Build(kind, type_id, cell, facing, layer)
 	if bool(r.get("ok", false)):
 		built.append("%s/%s" % [kind, type_id])
 	else:

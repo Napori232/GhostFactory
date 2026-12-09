@@ -31,6 +31,12 @@ var _rmb_down: bool = false
 var _rmb_dragging: bool = false
 var _rmb_drag_dist: float = 0.0
 var _rmb_press_pos: Vector2 = Vector2.ZERO
+var _mmb_looking: bool = false
+var _dismantle_mode: bool = false
+var _dismantle_dragging: bool = false
+var _dismantle_drag_count: int = 0
+var _dismantle_drag_refund: int = 0
+var _dismantle_last_key: Vector3i = Vector3i(-999, -999, -1)
 var _gaze_observe_tid: String = ""
 var _gaze_observe_t: float = 0.0
 var _hotkeys: Dictionary = {}   # keycode -> [kind, type_id]
@@ -113,12 +119,10 @@ func _ready() -> void:
 	sim.events.TerritoryExpanded.connect(func(_rect: Rect2i, _n: int): rig.RebindLimits(sim.grid))
 	sfx.Bind(sim)
 
-	# 常规玩家游玩时：
-	#   1) 默认进入「试机实验阶段」——物理全速运行，波次倒计时锁定，零压迫摸索新鬼规律；
-	#   2) 默认进入「第一人称观察视角」——贴近本夜的新鬼与机关，按 Tab/G 随时切上帝俯视布局。
+	# 常规玩家游玩时：默认进入「试机实验阶段」+ 清晰「上帝俯视」布局视角，
+	# 一开局就能看清发光行进路线、全图网格与机关关系；按 Tab/G 随时切第一人称近观机械细节。
 	if not _has_dev_arg():
 		sim.SetPrepHold(true)
-		_enter_eye_smart(false)
 
 	sim.SetPaused(true)
 	var cli_debug := OS.get_cmdline_user_args().has("--debug")
@@ -183,7 +187,11 @@ func _process(delta: float) -> void:
 		_crystal_drag_from = INVALID_CELL
 	if _belt_drag_last != INVALID_CELL and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 		_belt_drag_last = INVALID_CELL
+	if _dismantle_dragging and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_finish_dismantle_drag()
 	if (_rmb_down or _rmb_dragging) and (not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or hud.IsIntroVisible() or hud.IsModalOpen() or not rig.IsEye()):
+		_end_rmb_look()
+	if _mmb_looking and (not Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE) or hud.IsIntroVisible() or hud.IsModalOpen() or not rig.IsEye()):
 		_end_rmb_look()
 	_update_hover()
 	_tick_gaze_observe(real_dt)
@@ -202,14 +210,18 @@ func _unhandled_input(event: InputEvent) -> void:
 	if sim == null:
 		return
 	if event is InputEventMouseMotion:
-		if rig.IsEye() and _rmb_down:
+		if rig.IsEye() and _mmb_looking:
+			rig.Look(event.relative.x, event.relative.y)
+		elif rig.IsEye() and _rmb_down:
 			_rmb_drag_dist += event.relative.length()
 			if not _rmb_dragging and _rmb_drag_dist >= 4.0:
 				_rmb_dragging = true
 				Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 			if _rmb_dragging:
 				rig.Look(event.relative.x, event.relative.y)
-		elif not rig.IsEye() and _belt_drag_last != INVALID_CELL and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		elif _dismantle_dragging and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			_continue_dismantle_drag(event.position)
+		elif _belt_drag_last != INVALID_CELL and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 			_continue_belt_drag(event.position)
 		elif not rig.IsEye() and _drag_from != INVALID_CELL and not _drag_active and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 			if event.position.distance_to(_drag_press_pos) >= DRAG_THRESHOLD_PX:
@@ -222,7 +234,20 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_primary_press(aim_pos)
 			else:
 				_on_primary_release(aim_pos)
+		elif event.button_index == MOUSE_BUTTON_MIDDLE:
+			if rig.IsEye() and not hud.IsIntroVisible() and not hud.IsModalOpen():
+				if event.pressed:
+					_mmb_looking = true
+					_rmb_press_pos = event.position
+					Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+				else:
+					_end_rmb_look()
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			if event.pressed and event.shift_pressed and not hud.IsIntroVisible() and not hud.IsModalOpen():
+				var qp := _pick_3d(aim_pos)
+				if not _try_dismantle_at(qp["cell"], int(qp["layer"]), false):
+					hud.ShowToast("鼠标下没有可拆除的造物")
+				return
 			if rig.IsEye():
 				if event.pressed:
 					_rmb_down = true
@@ -266,9 +291,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				if not hud.IsModalOpen():
 					_toggle_pause()
 			KEY_SPACE:
-				# 第一人称下 Space 为垂直升空键（Shift 为下降）；上帝俯视下空格照常暂停
+				# 自由视角下 Space 为垂直升空键（Ctrl 为下降、Shift 加速）；上帝俯视下空格照常暂停
 				if not rig.IsEye() and not hud.IsModalOpen():
 					_toggle_pause()
+			KEY_X:
+				if not hud.IsIntroVisible() and not hud.IsModalOpen():
+					_set_dismantle_mode(not _dismantle_mode)
 			KEY_C:
 				if not hud.IsIntroVisible() and not hud.IsModalOpen():
 					_toggle_speed()
@@ -286,7 +314,7 @@ func _unhandled_input(event: InputEvent) -> void:
 						sfx.Play("rotate", -9.0)
 					elif _selected_cell.x >= 0:
 						_rotate_selected()
-					elif rig.IsEye() and hover_cell.x >= 0 and not sim.CellEntity(hover_cell, hover_layer).is_empty():
+					elif hover_cell.x >= 0 and not sim.CellEntity(hover_cell, hover_layer).is_empty():
 						var rr := sim.RotateEntity(hover_cell, 1, hover_layer)
 						if bool(rr.get("ok", false)):
 							hud.ShowToast("已旋转朝向")
@@ -302,7 +330,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				if not hud.IsIntroVisible() and not hud.IsModalOpen():
 					_toggle_layer_slice()
 			KEY_ESCAPE:
-				if _rmb_dragging:
+				if _rmb_dragging or _mmb_looking:
 					_end_rmb_look()
 					return
 				if hud.CloseTopModal():
@@ -315,15 +343,18 @@ func _unhandled_input(event: InputEvent) -> void:
 					return
 				if rig.IsPlan():
 					_exit_plan()
-				elif pending_kind != "" or sim.held_crystal >= 0 or _selected_cell.x >= 0 or _drag_from != INVALID_CELL:
+				elif _dismantle_mode or pending_kind != "" or sim.held_crystal >= 0 or _selected_cell.x >= 0 or _drag_from != INVALID_CELL:
 					_cancel()
 				elif not hud.IsIntroVisible():
 					hud.ToggleMenu()
 			KEY_DELETE, KEY_BACKSPACE:
-				if not hud.IsModalOpen():
-					if _selected_cell.x < 0 and rig.IsEye() and hover_cell.x >= 0 and (not sim.CellEntity(hover_cell, hover_layer).is_empty() or (hover_layer >= 1 and sim.DeckAt(hover_cell, hover_layer) != null)):
-						_select_cell(hover_cell, hover_layer)
-					_remove_selected()
+				if not hud.IsIntroVisible() and not hud.IsModalOpen():
+					if _selected_cell.x >= 0:
+						_remove_selected()
+					elif hover_cell.x >= 0 and _try_dismantle_at(hover_cell, hover_layer, false):
+						pass
+					else:
+						hud.ShowToast("将鼠标悬停（或选中）造物后按 Del，或按 X 开启连续拆除模式")
 			KEY_H:
 				_end_rmb_look()
 				hud.ToggleHelp()
@@ -351,8 +382,11 @@ func _unhandled_input(event: InputEvent) -> void:
 						_select_build(hk_kind, hk_id)
 
 
-## 按下左键：两套视角使用各自顺手的搭建逻辑，支持 Z 轴多层（L0/L1/L2）立体拾取与搭建。
+## 按下左键：两套视角使用各自顺手的搭建逻辑，支持拆除模式按住连拆与 Z 轴多层拾取。
 func _on_primary_press(screen_pos: Vector2) -> void:
+	if _dismantle_mode:
+		_start_dismantle_drag(screen_pos)
+		return
 	if rig.IsEye():
 		_on_eye_primary_press(screen_pos)
 		return
@@ -393,7 +427,7 @@ func _on_primary_press(screen_pos: Vector2) -> void:
 		_click_at(cell, layer)
 
 
-## 第一人称专属左键交互：近距吸附搭建 + 3D 跨层点击选中实体（零误拖拽）。
+## 自由指针漫游视角左键交互：所指即所选、近距吸附搭建、支持传送带连铺与鬼晶拖拽入槽。
 func _on_eye_primary_press(screen_pos: Vector2) -> void:
 	if pending_kind != "":
 		var build_pick := _resolve_eye_build_pick(screen_pos)
@@ -404,6 +438,11 @@ func _on_eye_primary_press(screen_pos: Vector2) -> void:
 		if build_cell != _manual_facing_cell:
 			_apply_smart_facing(pending_kind, pending_type, build_cell, build_layer)
 		_click_at(build_cell, build_layer)
+		if pending_kind == Sim.KIND_BELT:
+			var bdef := GameData.Belt(pending_type)
+			if int(bdef.get("vertical", 0)) == 0:
+				_belt_drag_last = build_cell
+				_belt_drag_layer = build_layer
 		return
 	var pick := _pick_3d(screen_pos)
 	var cell: Vector2i = pick["cell"]
@@ -424,13 +463,20 @@ func _on_eye_primary_press(screen_pos: Vector2) -> void:
 		return
 	var kind := String(entry.get("kind", ""))
 	if kind == Sim.KIND_CRYSTAL:
+		if bool(sim.PickCrystal(cell, layer).get("ok", false)):
+			_crystal_drag_from = cell
+			_crystal_drag_layer = layer
+			return
 		_report(sim.PickCrystal(cell, layer), "拿不起来")
 		return
 	_select_cell(cell, layer)
 
 
-## 松开左键：俯视下拖过阈值且跨格/跨层 = 挪位；未达到拖动阈值一律视为点击切换选中。
+## 松开左键：结束拆除连拆 / 拖带 / 拖晶 / 挪位；未达到拖动阈值一律视为点击切换选中。
 func _on_primary_release(screen_pos: Vector2) -> void:
+	if _dismantle_dragging:
+		_finish_dismantle_drag()
+		return
 	if _belt_drag_last != INVALID_CELL:
 		_belt_drag_last = INVALID_CELL
 		return
@@ -544,6 +590,146 @@ func _clear_selection() -> void:
 	_selected_layer = 0
 	world.ClearSelection()
 	hud.HideInspector()
+
+
+## 开关独立拆除模式（X 键或顶栏按钮）：进入后左键点拆、按住扫过连拆，悬停显红框与返还额。
+func _set_dismantle_mode(on: bool, show_toast: bool = true) -> void:
+	var changed := _dismantle_mode != on
+	_dismantle_mode = on
+	_dismantle_dragging = false
+	_dismantle_last_key = Vector3i(-999, -999, -1)
+	if on:
+		_clear_build()
+		_clear_selection()
+	hud.SetDismantleMode(on)
+	if changed and show_toast:
+		sfx.Play("ui_click", -8.0)
+		if on:
+			hud.ShowToast("拆除模式已开启 · 左键点拆 / 按住扫过连拆（X 或右键退出）")
+		else:
+			hud.ShowToast("已退出拆除模式")
+
+
+func _start_dismantle_drag(screen_pos: Vector2) -> void:
+	_dismantle_dragging = true
+	_dismantle_drag_count = 0
+	_dismantle_drag_refund = 0
+	_dismantle_last_key = Vector3i(-999, -999, -1)
+	var pick := _pick_3d(screen_pos)
+	_try_dismantle_at(pick["cell"], int(pick["layer"]), true)
+
+
+func _continue_dismantle_drag(screen_pos: Vector2) -> void:
+	if not _dismantle_mode or not _dismantle_dragging:
+		return
+	var pick := _pick_3d(screen_pos)
+	var cell: Vector2i = pick["cell"]
+	var layer: int = int(pick["layer"])
+	var key := Vector3i(cell.x, cell.y, layer)
+	if key == _dismantle_last_key:
+		return
+	_try_dismantle_at(cell, layer, true)
+
+
+func _finish_dismantle_drag() -> void:
+	_dismantle_dragging = false
+	_dismantle_last_key = Vector3i(-999, -999, -1)
+	if _dismantle_drag_count >= 2:
+		hud.ShowToast("批量拆除 %d 项 · 共返还 +%d 预算" % [_dismantle_drag_count, _dismantle_drag_refund])
+	_dismantle_drag_count = 0
+	_dismantle_drag_refund = 0
+
+
+## 计算拆除模式悬停预演（判断可拆性、返还预算与提示文案，绝不改动 Sim 状态）。
+func _dismantle_preview(cell: Vector2i, layer: int) -> Dictionary:
+	if cell == INVALID_CELL or not sim.grid.InField(cell):
+		return {"has_target": false}
+	var entry := sim.CellEntity(cell, layer)
+	if not entry.is_empty():
+		var kind := String(entry.get("kind", ""))
+		var id := int(entry.get("id", -1))
+		var ename := _entity_name(kind, id)
+		var cost := _entity_cost(kind, id)
+		var refund := int(floor(float(cost) * sim.config.salvage_ratio + 0.0001))
+		if kind == Sim.KIND_CRYSTAL:
+			var c: SimCrystal = sim.crystals.get(id)
+			if c != null and c.charge > 0.0001:
+				return {
+					"has_target": true, "ok": false, "name": ename, "refund": 0, "cost": cost,
+					"label": "有电鬼晶 · 先拿起或用完",
+					"probe": "拆除受阻 · 有电鬼晶不能直接拆（退回常规模式左键拿起或插槽用掉）",
+				}
+		return {
+			"has_target": true, "ok": true, "name": ename, "refund": refund, "cost": cost,
+			"label": "✕ 拆除「%s」 +%d" % [ename, refund],
+			"probe": "拆除模式 · 点击拆除「%s」返还 +%d/%d（按住左键可扫过连拆）" % [ename, refund, cost],
+		}
+	var deck_l := layer
+	var dk := sim.DeckAt(cell, deck_l) if deck_l >= 1 else null
+	if dk == null and active_layer >= 1:
+		deck_l = active_layer
+		dk = sim.DeckAt(cell, deck_l)
+	if dk != null:
+		var blocked := sim.HasEntityAt(cell, deck_l) or (deck_l + 1 < sim.grid.max_layers and sim.DeckAt(cell, deck_l + 1) != null)
+		var dref := int(floor(float(dk.cost) * sim.config.salvage_ratio + 0.0001))
+		if blocked:
+			return {
+				"has_target": true, "ok": false, "name": "L%d 龙门机架" % deck_l, "refund": 0, "cost": dk.cost,
+				"label": "先拆上方造物",
+				"probe": "拆除受阻 · L%d 龙门机架上方仍有造物，请先拆顶层" % deck_l,
+			}
+		return {
+			"has_target": true, "ok": true, "name": "L%d 龙门机架" % deck_l, "refund": dref, "cost": dk.cost,
+			"label": "✕ 拆除「L%d 机架」 +%d" % [deck_l, dref],
+			"probe": "拆除模式 · 点击拆除「L%d 龙门机架」返还 +%d/%d" % [deck_l, dref, dk.cost],
+		}
+	return {"has_target": false}
+
+
+## 在指定格（含楼层）尝试拆除实体或空龙门机架；支持单拆与扫过连拆。
+func _try_dismantle_at(cell: Vector2i, layer: int, from_sweep: bool = false) -> bool:
+	if cell == INVALID_CELL or not sim.grid.InField(cell):
+		return false
+	_dismantle_last_key = Vector3i(cell.x, cell.y, layer)
+	var entry := sim.CellEntity(cell, layer)
+	if not entry.is_empty():
+		var kind := String(entry.get("kind", ""))
+		var id := int(entry.get("id", -1))
+		var ename := _entity_name(kind, id)
+		var cost := _entity_cost(kind, id)
+		var res := sim.RemoveAt(cell, false, layer)
+		if bool(res.get("ok", false)):
+			var refund := int(res.get("refund", 0))
+			if from_sweep:
+				_dismantle_drag_count += 1
+				_dismantle_drag_refund += refund
+			if not from_sweep or _dismantle_drag_count == 1:
+				hud.ShowToast("拆了「%s」· 返还 +%d / %d" % [ename, refund, cost])
+			if _selected_cell == cell and _selected_layer == layer:
+				_clear_selection()
+			return true
+		hud.ShowToast(_reason(String(res.get("reason", ""))))
+		return false
+	var deck_l := layer
+	var dk := sim.DeckAt(cell, deck_l) if deck_l >= 1 else null
+	if dk == null and active_layer >= 1:
+		deck_l = active_layer
+		dk = sim.DeckAt(cell, deck_l)
+	if dk != null:
+		var dr := sim.RemoveDeckAt(cell, deck_l)
+		if bool(dr.get("ok", false)):
+			var dref := int(dr.get("refund", 0))
+			if from_sweep:
+				_dismantle_drag_count += 1
+				_dismantle_drag_refund += dref
+			if not from_sweep or _dismantle_drag_count == 1:
+				hud.ShowToast("拆了「L%d 龙门机架」· 返还 +%d / %d" % [deck_l, dref, dk.cost])
+			if _selected_cell == cell and _selected_layer == deck_l:
+				_clear_selection()
+			return true
+		hud.ShowToast(_reason(String(dr.get("reason", ""))))
+		return false
+	return false
 
 
 ## 拆除选中的东西（返还 70%，30% 记拆解损耗）。支持拆除上层实体或空龙门机架。
@@ -754,8 +940,11 @@ func _place_held(cell: Vector2i, layer: int = 0) -> bool:
 	return false
 
 
-## 右键：优先「从机关里取出鬼晶」；其次取消当前操作。
+## 右键：优先退出拆除模式 / 取消建造 / 放下手晶；空手态则从机关或带面快速取晶。
 func _secondary_click() -> void:
+	if _dismantle_mode:
+		_set_dismantle_mode(false)
+		return
 	if _drag_from != INVALID_CELL or _crystal_drag_from != INVALID_CELL:
 		_drag_from = INVALID_CELL
 		_crystal_drag_from = INVALID_CELL
@@ -780,6 +969,9 @@ func _secondary_click() -> void:
 
 
 func _cancel() -> void:
+	if _dismantle_mode:
+		_set_dismantle_mode(false)
+		return
 	if _crystal_drag_from != INVALID_CELL:
 		_crystal_drag_from = INVALID_CELL
 	if _drag_from != INVALID_CELL:
@@ -822,7 +1014,7 @@ func _enter_eye_smart(show_toast: bool = true) -> void:
 		rig.ToggleMode()
 	hud.SetEyeMode(true)
 	if show_toast:
-		hud.ShowToast("第一人称观察 · WASD 移 · Space/Shift 升降 · 右键环视 · Tab 切俯视")
+		hud.ShowToast("自由视角 · WASD 移 · Space/Ctrl 升降 · Shift 加速 · 右/中键环视 · Tab 回俯视")
 
 
 func _best_eye_target_3d() -> Dictionary:
@@ -848,11 +1040,12 @@ func _best_eye_target() -> Vector2:
 
 
 func _end_rmb_look() -> void:
-	var was_dragging := _rmb_dragging
+	var was_captured := _rmb_dragging or _mmb_looking
 	_rmb_down = false
 	_rmb_dragging = false
 	_rmb_drag_dist = 0.0
-	if was_dragging:
+	_mmb_looking = false
+	if was_captured:
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 		if DisplayServer.get_name() != "headless":
 			Input.warp_mouse(_rmb_press_pos)
@@ -865,7 +1058,7 @@ func _exit_eye() -> void:
 	rig.ExitEye()
 	hud.SetEyeMode(false)
 	world.SetObserveCell(INVALID_CELL)
-	hud.ShowToast("俯视布局视角 · 拖拽连铺/挪位 · Q/E 旋转 · Tab 回第一人称")
+	hud.ShowToast("俯视布局视角 · 拖拽连铺/挪位 · Q/E 旋转 · Tab 切自由视角")
 
 
 ## 平视全景：一屏看全整张地图，主角用 WASD 自由走；建造与拆除仍然可用。
@@ -899,6 +1092,8 @@ func _exit_plan() -> void:
 
 
 func _select_build(kind: String, type_id: String) -> void:
+	if _dismantle_mode:
+		_set_dismantle_mode(false, false)
 	pending_kind = kind
 	pending_type = type_id
 	pending_facing = 0
@@ -1020,6 +1215,7 @@ func _return_to_title() -> void:
 		_exit_plan()
 	elif rig.IsEye():
 		_exit_eye()
+	_set_dismantle_mode(false, false)
 	_clear_build()
 	_clear_selection()
 	sim.SetPaused(true)
@@ -1072,19 +1268,36 @@ func _update_hover() -> void:
 	else:
 		valid = _cell_valid_for_cursor(cell, hover_layer)
 		world.SetDragPreview(INVALID_CELL, INVALID_CELL, false)
-	world.SetCursor(hover_cell, cursor_facing, valid, show_arrow, cursor_layer)
-	world.SetPlacementPreview(preview, hover_cell, cursor_facing, valid, cursor_layer)
-	if rig.IsEye() and not hud.IsIntroVisible() and not hud.IsModalOpen():
-		world.SetObserveCell(hover_cell if pending_kind == "" else INVALID_CELL, hover_layer)
-		hud.SetGazeTarget(hover_cell, false, pending_kind != "", hover_layer)
-	else:
-		world.SetObserveCell(INVALID_CELL, 0)
+	var dismantle_pv: Dictionary = {}
+	if _dismantle_mode:
+		dismantle_pv = _dismantle_preview(hover_cell, hover_layer)
+		valid = false
+		show_arrow = false
+		world.SetDragPreview(INVALID_CELL, INVALID_CELL, false)
+		world.SetCursor(hover_cell, 0, false, false, hover_layer)
+		world.SetPlacementPreview({}, hover_cell, 0, false, hover_layer)
+		if bool(dismantle_pv.get("has_target", false)):
+			world.SetDismantleHover(hover_cell, hover_layer, bool(dismantle_pv.get("ok", false)), String(dismantle_pv.get("label", "")))
+		else:
+			world.SetObserveCell(INVALID_CELL, 0)
 		hud.SetGazeTarget(INVALID_CELL, false, true, 0)
+	else:
+		world.SetCursor(hover_cell, cursor_facing, valid, show_arrow, cursor_layer)
+		world.SetPlacementPreview(preview, hover_cell, cursor_facing, valid, cursor_layer)
+		var can_observe := not hud.IsIntroVisible() and not hud.IsModalOpen() and pending_kind == "" and _drag_from == INVALID_CELL and sim.held_crystal < 0
+		if can_observe:
+			world.SetObserveCell(hover_cell, hover_layer)
+		else:
+			world.SetObserveCell(INVALID_CELL, 0)
+		if rig.IsEye() and not hud.IsIntroVisible() and not hud.IsModalOpen():
+			hud.SetGazeTarget(hover_cell, false, pending_kind != "", hover_layer)
+		else:
+			hud.SetGazeTarget(INVALID_CELL, false, true, 0)
 	if sim.held_crystal >= 0:
 		world.SetHeldPreview(hover_cell, valid, hover_layer)
 	else:
 		world.SetHeldPreview(INVALID_CELL, false, 0)
-	_update_probe_hud(cell, preview, cursor_layer)
+	_update_probe_hud(cell, preview, cursor_layer, dismantle_pv)
 	_update_custom_cursor(cell, hover_layer)
 
 
@@ -1092,6 +1305,8 @@ func _update_hover() -> void:
 func _update_custom_cursor(cell: Vector2i, layer: int = 0) -> void:
 	if hud.IsIntroVisible() or hud.IsModalOpen():
 		CursorFactory.Apply(CursorFactory.Kind.NORMAL)
+	elif _dismantle_mode:
+		CursorFactory.Apply(CursorFactory.Kind.DISMANTLE)
 	elif sim.held_crystal >= 0:
 		CursorFactory.Apply(CursorFactory.Kind.CRYSTAL)
 	elif pending_kind != "":
@@ -1225,8 +1440,18 @@ func _apply_smart_facing(kind: String, type_id: String, cell: Vector2i, layer: i
 						return
 
 
-func _update_probe_hud(cell: Vector2i, preview: Dictionary, layer: int = 0) -> void:
-	if cell == INVALID_CELL or not sim.grid.InField(cell) or hud.IsIntroVisible() or hud.IsModalOpen():
+func _update_probe_hud(cell: Vector2i, preview: Dictionary, layer: int = 0, dismantle_pv: Dictionary = {}) -> void:
+	if hud.IsIntroVisible() or hud.IsModalOpen():
+		hud.SetProbeText("")
+		return
+	if _dismantle_mode:
+		if bool(dismantle_pv.get("has_target", false)):
+			var ok_d := bool(dismantle_pv.get("ok", false))
+			hud.SetProbeText(String(dismantle_pv.get("probe", "")), Palette.DANGER if ok_d else Palette.WARN)
+		else:
+			hud.SetProbeText("拆除模式 · 左键点击或按住扫过连拆（X / 右键退出）", Palette.DANGER)
+		return
+	if cell == INVALID_CELL or not sim.grid.InField(cell):
 		hud.SetProbeText("")
 		return
 	if not preview.is_empty() and bool(preview.get("valid", false)):
@@ -1565,6 +1790,7 @@ func _connect_hud() -> void:
 	hud.BeltPickRequested.connect(_on_hud_belt_pick)
 	hud.EyeModeRequested.connect(_toggle_eye)
 	hud.PlanModeRequested.connect(_toggle_plan)
+	hud.DismantleModeRequested.connect(func(): _set_dismantle_mode(not _dismantle_mode))
 	hud.LayerSelected.connect(func(l: int): _set_active_layer(l, true))
 	hud.LayerSliceToggled.connect(_toggle_layer_slice)
 	hud.VolumeChanged.connect(_on_volume_changed)
@@ -1661,6 +1887,7 @@ func _on_intro_dismissed() -> void:
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 		get_tree().reload_current_scene()
 		return
+	hud.HideIntro()
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	sim.SetPaused(false)
 	if not bool(_meta.get("tutorial_done", false)):
@@ -1685,7 +1912,7 @@ func _on_level_requested(level_id: String) -> void:
 
 
 # ---------------------------------------------------------------------------
-# 详尽的 8 步实战新手教程控制器
+# 7 步实战新手教程控制器（上帝俯视开局 + 传送带/装卸臂轨道闭环教学）
 # ---------------------------------------------------------------------------
 
 func _on_intro_tutorial() -> void:
@@ -1734,10 +1961,6 @@ func _tut_next_step() -> void:
 	if _tut_step >= TutorialGuide.STEP_COUNT - 1:
 		_finish_tutorial(true)
 		return
-	# 第 1 步（欢迎）点开始时：若已在俯视，直接跳到第 3 步（建机关），免去无意义来回切视角
-	if _tut_step == 0 and not rig.IsEye():
-		_enter_tut_step(2)
-		return
 	_enter_tut_step(_tut_step + 1)
 
 
@@ -1783,55 +2006,40 @@ func _sync_tutorial(_dt: float) -> void:
 				m1_col = Palette.WARN
 				m1_text = "▼ 翘脚鬼：没有外力时一动不动"
 			if not sim.mechanisms.is_empty():
-				_advance_tut_with_toast(3, "✓ 检测到已建造机关，自动进入「插晶供电」步骤！")
+				_advance_tut_with_toast(2, "✓ 检测到已建造机关，自动进入「插晶供电」步骤！")
 				return
 		1:
-			# 切换上帝俯视
-			var in_build := not rig.IsEye()
-			tasks = [in_build]
-			if in_build:
-				_advance_tut_with_toast(2, "✓ 已切换到上帝俯视！现在来造第一台「顶足机关」")
-				return
-			hl_target = "view_button"
-			hl_text = "▲ 按 Tab 或点这里切到「上帝俯视」"
-			hl_col = Palette.WARN
-			var g1 := _tutorial_first_ghost()
-			if g1 != null:
-				m1_cell = g1.cell
-				m1_col = Palette.ACCENT
-				m1_text = "翘脚鬼（按 Tab 俯视全图）"
-		2:
-			# 造第一台顶足机关
+			# 造第一台顶足机关（快捷键 6）
 			var has_mech := not sim.mechanisms.is_empty()
 			var picked_pusher := pending_kind == Sim.KIND_MECH and pending_type == "pusher"
 			tasks = [picked_pusher or has_mech, has_mech]
 			if has_mech:
 				if _any_powered_mech():
-					_advance_tut_with_toast(4, "✓ 机关已就位并通电！观察鬼立正发波")
+					_advance_tut_with_toast(3, "✓ 机关已就位并通电！观察鬼立正发波")
 				else:
-					_advance_tut_with_toast(3, "✓ 顶足机关已落子！现在给它插上一颗「充能鬼晶」")
+					_advance_tut_with_toast(2, "✓ 顶足机关已落子！现在给它插上一颗「充能鬼晶」")
 				return
 			if not picked_pusher:
 				hl_target = "build:pusher"
-				hl_text = "▼ 点这里选「8 顶足机关」（造价 6）"
+				hl_text = "▼ 点这里选「6 顶足机关」（造价 6）"
 				hl_col = Palette.WARN
 			m1_cell = _tutorial_foot_cell()
 			m1_col = Palette.WARN
 			m1_text = "▼ 放这里：顶足机关（R 旋转对准脚）"
-		3:
+		2:
 			# 把充能鬼晶插进机关槽
 			var powered := _any_powered_mech()
 			var holding := sim.held_crystal >= 0
 			tasks = [holding or powered, powered]
 			if powered:
-				_advance_tut_with_toast(4, "✓ 鬼晶已插槽！机关开始发力顶起翘脚！")
+				_advance_tut_with_toast(3, "✓ 鬼晶已插槽！机关开始发力顶起翘脚！")
 				return
 			var target_mech := _tutorial_unpowered_mech()
 			var charged := _first_charged_crystal()
 			if target_mech != null and not _mech_hits_foot(target_mech):
 				note = "⚠ 提示：这台机关还没对准鬼的翘脚！左键选中机关后按 R 旋转朝向。"
 			if charged == null and not holding:
-				note = "场上暂无满电鬼晶——点顶部高亮的「补满试机电量」免费充满！"
+				note = "场上暂无满电鬼晶——点顶栏高亮的「补电」免费充满！"
 				hl_target = "lab_refill"
 				hl_text = "▲ 点这里免费补满鬼晶电量"
 				hl_col = Palette.CRYSTAL
@@ -1850,7 +2058,7 @@ func _sync_tutorial(_dt: float) -> void:
 					m2_col = Palette.WARN
 					m2_text = "② 拖进机关槽"
 					m2_from = m1_cell
-		4:
+		3:
 			# 观察立正 -> 脉冲 -> 自动充能闭环
 			var pulsed := _tut_pulse_seen or int(sim.stats.get("pulses", 0)) >= 1
 			var charged_any := float(sim.stats.get("energy_charged", 0.0)) > 0.01 or pulsed
@@ -1863,18 +2071,18 @@ func _sync_tutorial(_dt: float) -> void:
 				m1_col = Palette.ACCENT
 				m1_text = "✦ 立正发波中！" if g4.standing else "等待机关把脚顶平…"
 			if pulsed:
-				note = "✓ 已见证立正发脉冲与自动充能！观察地面橙色热力图后点下方「明白闭环 · 下一步 →」。"
+				note = "✓ 已见证立正脉冲与自动充能！观察地面橙色波场后点下方「明白闭环 · 下一步 →」。"
 				if sim.ResonanceIndex() >= sim.ClearLine() and sim.ghosts.size() >= 2:
-					_advance_tut_with_toast(6, "✓ 已经叠出金白清场线！来搭建自动换晶吧")
+					_advance_tut_with_toast(5, "✓ 已经叠出金白清场线！来搭建自动供能轨道吧")
 					return
-		5:
+		4:
 			# 双鬼同相叠波：烧出金白清场线
 			var has_2_ghosts := sim.ghosts.size() >= 2
 			var has_2_mechs := sim.mechanisms.size() >= 2
 			var clear_ok := sim.ResonanceIndex() >= sim.ClearLine()
 			tasks = [has_2_ghosts, has_2_mechs, clear_ok]
 			if clear_ok:
-				_advance_tut_with_toast(6, "✦ 金白清场线已点亮！下一步学习自动换晶")
+				_advance_tut_with_toast(5, "✦ 金白清场线已点亮！下一步学习传送带 + 装卸臂自动换晶")
 				return
 			if not has_2_ghosts:
 				if pending_type != "waver":
@@ -1887,7 +2095,7 @@ func _sync_tutorial(_dt: float) -> void:
 			elif not has_2_mechs:
 				if pending_type != "pusher":
 					hl_target = "build:pusher"
-					hl_text = "▼ 再选「8 顶足机关」配给第 2 只鬼"
+					hl_text = "▼ 再选「6 顶足机关」配给第 2 只鬼"
 					hl_col = Palette.WARN
 				m1_cell = _tutorial_second_foot_cell()
 				m1_col = Palette.WARN
@@ -1897,7 +2105,7 @@ func _sync_tutorial(_dt: float) -> void:
 				var ch := _first_charged_crystal()
 				if um != null:
 					if ch == null and sim.held_crystal < 0:
-						note = "缺电了？点顶部「补满试机电量」一键充满！"
+						note = "缺电了？点顶栏「补电」一键充满！"
 						hl_target = "lab_refill"
 						hl_text = "▲ 点这里免费补满电量"
 						hl_col = Palette.CRYSTAL
@@ -1915,26 +2123,36 @@ func _sync_tutorial(_dt: float) -> void:
 						m2_from = m1_cell
 				else:
 					note = "让两只同周期鬼靠得更近并同时立正，地面重叠处就会烧出金白色清场线！"
-		6:
-			# 自动物流：放一台搬运手
-			var hand_unlocked := sim.economy.IsUnlocked("hand")
-			var has_auto := not sim.swappers.is_empty() or not sim.belts.is_empty()
-			if not hand_unlocked and not has_auto:
-				tasks = [true, true]
-				note = "当前夜规已禁用搬运手（孤军夜），可直接点下方「下一步 →」继续！"
+		5:
+			# 机械轨道闭环：传送带 + 装卸臂自动换晶
+			var arm_unlocked := sim.economy.IsUnlocked("arm")
+			var has_belt := not sim.belts.is_empty()
+			var has_arm := not sim.swappers.is_empty()
+			if not arm_unlocked and not has_arm:
+				tasks = [has_belt, true]
+				note = "当前夜规已禁用装卸臂，可铺传送带或直接点下方「下一步 →」继续！"
 			else:
-				tasks = [pending_type == "hand" or has_auto, has_auto]
-				if has_auto:
-					_advance_tut_with_toast(7, "✦ 搬运手已就位，会自动替机关换晶！现在开波迎敌！")
+				tasks = [has_belt, has_arm]
+				if has_belt and has_arm:
+					_advance_tut_with_toast(6, "✦ 自动换晶轨道已就位！空晶绕带充能后会自动塞回机关，准备开波！")
 					return
-				if pending_type != "hand":
-					hl_target = "build:hand"
-					hl_text = "▼ 点这里选「搬运手」（自动换晶）"
-					hl_col = Palette.CRYSTAL
-				m1_cell = _tutorial_swapper_cell()
-				m1_col = Palette.CRYSTAL
-				m1_text = "▼ 放这里：搬运手自动换晶"
-		7:
+				if not has_belt:
+					if pending_type != "belt":
+						hl_target = "build:belt"
+						hl_text = "▼ 点这里选「B 传送带」（左键拖铺轨道）"
+						hl_col = Palette.CRYSTAL
+					m1_cell = _tutorial_belt_cell()
+					m1_col = Palette.CRYSTAL
+					m1_text = "▼ ① 铺传送带：绕经脉冲区给空晶充能"
+				else:
+					if pending_type != "arm":
+						hl_target = "build:arm"
+						hl_text = "▼ 点这里选「N 装卸臂」（从带面换晶入机关）"
+						hl_col = Palette.WARN
+					m1_cell = _tutorial_arm_cell()
+					m1_col = Palette.WARN
+					m1_text = "▼ ② 放装卸臂：青箭朝带面取满晶、背后吐空晶"
+		6:
 			# 正式开波并清光第 1 波
 			var wave_started := (not sim.IsLabPrep() and sim.waves.state != SimWaves.PREP) or sim.waves.next_index > 0
 			var wave_done := sim.waves.next_index > 0
@@ -1947,7 +2165,7 @@ func _sync_tutorial(_dt: float) -> void:
 				hl_text = "▲ 点这里（或按 F）结束试机、正式开波！"
 				hl_col = Palette.WARN
 			else:
-				note = "⚔ 交战中！场上剩余 %d 只魅 — 观察脉冲与清场线将它们全部消灭！" % sim.enemies.size()
+				note = "⚔ 交战中！场上剩余 %d 只魅 — 沿红轨迎敌，消灭全部魅即完成教程！" % sim.enemies.size()
 
 	var tsig := str(tasks) + "|" + note
 	if tsig != _tut_last_tasks_sig:
@@ -2048,16 +2266,38 @@ func _tutorial_second_foot_cell() -> Vector2i:
 	return _tutorial_foot_cell()
 
 
-func _tutorial_swapper_cell() -> Vector2i:
-	# 第一夜黄金点位 (5,7)：同时覆盖 (4,8)、(4,7) 两台机关及全部 3 颗鬼晶
+func _tutorial_belt_cell() -> Vector2i:
+	# 第一夜优先推荐 (6, 7)：在两台机关与脉冲区交界处，拖铺一圈即可自转充能
+	for cand in [Vector2i(6, 7), Vector2i(6, 8), Vector2i(5, 7)]:
+		if sim.CanBuildAt(cand) and not sim.cells.has(cand):
+			return cand
+	for mid in sim.mechanisms:
+		var m: SimMechanism = sim.mechanisms[mid]
+		for off in [Vector2i(2, 0), Vector2i(1, -1), Vector2i(1, 1), Vector2i(0, -1)]:
+			var c: Vector2i = m.cell + off
+			if sim.CanBuildAt(c) and not sim.cells.has(c):
+				return c
+	return INVALID_CELL
+
+
+func _tutorial_arm_cell() -> Vector2i:
+	# 装卸臂放在已有传送带与机关之间
+	for bid in sim.belts:
+		var b: SimBelt = sim.belts[bid]
+		for off in [Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0)]:
+			var cand: Vector2i = b.cell + off
+			if sim.CanBuildAt(cand) and not sim.cells.has(cand):
+				for mid in sim.mechanisms:
+					if (sim.mechanisms[mid] as SimMechanism).cell.distance_to(cand) <= 1.95:
+						return cand
 	if String(sim.level.get("id", "")) == "01" and sim.CanBuildAt(Vector2i(5, 7)) and not sim.cells.has(Vector2i(5, 7)):
 		return Vector2i(5, 7)
 	for mid in sim.mechanisms:
 		var m: SimMechanism = sim.mechanisms[mid]
-		for off in [Vector2i(1, -1), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1), Vector2i(-1, 0)]:
-			var cand: Vector2i = m.cell + off
-			if sim.CanBuildAt(cand) and not sim.cells.has(cand):
-				return cand
+		for off in [Vector2i(1, 0), Vector2i(1, -1), Vector2i(0, -1), Vector2i(0, 1)]:
+			var cand2: Vector2i = m.cell + off
+			if sim.CanBuildAt(cand2) and not sim.cells.has(cand2):
+				return cand2
 	return INVALID_CELL
 
 
@@ -2117,7 +2357,7 @@ func _on_tut_pulse(_ghost_id: int, _pos: Vector2, _amp: float, _period: float) -
 
 
 func _on_tut_wave_cleared(index: int) -> void:
-	if _tut_active and _tut_step == 7 and index == 0:
+	if _tut_active and _tut_step == 6 and index == 0:
 		_finish_tutorial(true)
 
 
@@ -2222,7 +2462,7 @@ func _on_debug_action(action: String, payload: Variant) -> void:
 				_meta["ghost_intel"] = _codex.ExportGhostIntel()
 				_save.SaveMeta(_meta)
 				hud.SyncMeta(_meta)
-				hud.ShowToast("Debug · 工场手记与 10 种怪机器已全部破译！")
+				hud.ShowToast("Debug · 工场手记与 %d 种怪机器已全部破译！" % Codex.GHOST_MYSTERIES.size())
 		"reset_codex":
 			if _codex != null:
 				_codex.LoadList([])
@@ -2290,15 +2530,15 @@ func _on_debug_action(action: String, payload: Variant) -> void:
 		"preset_duo":
 			_debug_build_duo_preset()
 		"preset_behemoth":
-			if sim.grid.width < 20 or sim.grid.height < 20:
-				hud.ShowToast("Debug · 庞然大物需要第三夜大地图，正在跳转第三夜…")
+			if String(sim.level.get("id", "")) != "03":
+				hud.ShowToast("Debug · 庞然大物需要第三夜立体高塔，正在跳转第三夜…")
 				GameSession.current_level = "03"
 				GameSession.autostart = true
 				GameSession.debug_mode = true
 				get_tree().reload_current_scene()
 			else:
 				var br := Behemoth.Build(sim)
-				hud.ShowToast("Debug · 庞然大物建造完成（成功 %d 项）" % int(br.get("built", 0)))
+				hud.ShowToast("Debug · 立体庞然大物建造完成（成功 %d 项）" % int(br.get("built", 0)))
 		"clear_board":
 			var rm := sim.DebugClearBoard()
 			_clear_selection()
@@ -2373,13 +2613,14 @@ func _debug_spawn_enemy(kind: String) -> void:
 
 
 func _debug_build_duo_preset() -> void:
-	sim.DebugAddBudget(100)
+	sim.DebugAddBudget(140)
 	sim.economy.Unlock("waver")
 	sim.economy.Unlock("pusher")
-	sim.economy.Unlock("hand")
+	sim.economy.Unlock("belt")
+	sim.economy.Unlock("arm")
 	sim.economy.Unlock("crystal")
-	var cx := clampi(3, sim.grid.build_rect.position.x, sim.grid.build_rect.end.x - 3)
-	var cy := clampi(8, sim.grid.build_rect.position.y + 1, sim.grid.build_rect.end.y - 1)
+	var cx := clampi(3, sim.grid.build_rect.position.x, sim.grid.build_rect.end.x - 5)
+	var cy := clampi(8, sim.grid.build_rect.position.y + 1, sim.grid.build_rect.end.y - 2)
 	if String(sim.level.get("id", "")) != "01":
 		cx = sim.grid.build_rect.position.x + 1
 		cy = int((sim.grid.build_rect.position.y + sim.grid.build_rect.end.y) * 0.5)
@@ -2391,23 +2632,46 @@ func _debug_build_duo_preset() -> void:
 		sim.Build("mechanism", "pusher", Vector2i(cx + 1, cy), 2)
 	if not sim.cells.has(Vector2i(cx + 1, cy - 1)):
 		sim.Build("mechanism", "pusher", Vector2i(cx + 1, cy - 1), 2)
+	# 给两台机关上电
 	for mc in [Vector2i(cx + 1, cy), Vector2i(cx + 1, cy - 1)]:
 		var me := sim.CellEntity(mc)
 		if String(me.get("kind", "")) == Sim.KIND_MECH:
 			var m: SimMechanism = sim.mechanisms.get(int(me.get("id", -1)))
 			if m != null and m.crystal_id < 0:
-				var sc := sim.DebugSpawnChargedCrystal(Vector2i(cx + 2, cy))
+				var sc := sim.DebugSpawnChargedCrystal(Vector2i(cx + 2, cy - 1))
 				if bool(sc.get("ok", false)):
 					var ccell: Vector2i = sc.get("cell", INVALID_CELL)
 					if bool(sim.PickCrystal(ccell).get("ok", false)):
 						sim.InsertHeld(mc)
-	if not sim.cells.has(Vector2i(cx + 2, cy - 1)):
-		sim.Build("swapper", "hand", Vector2i(cx + 2, cy - 1), 0)
-	sim.DebugSpawnChargedCrystal(Vector2i(cx + 2, cy))
+	# 搭建 6 格闭合传送带回环 + 装卸臂（青箭朝北从 (cx+3, cy-1) 取满晶、琥珀尾朝南向 (cx+3, cy+1) 吐空晶）
+	var arm_cell := Vector2i(cx + 2, cy)
+	if sim.cells.has(arm_cell):
+		sim.RemoveAt(arm_cell, true)
+	sim.Build("swapper", "arm", arm_cell, 3)
+	var loop := [
+		[Vector2i(cx + 3, cy + 1), 3],
+		[Vector2i(cx + 3, cy), 3],
+		[Vector2i(cx + 3, cy - 1), 0],
+		[Vector2i(cx + 4, cy - 1), 1],
+		[Vector2i(cx + 4, cy), 1],
+		[Vector2i(cx + 4, cy + 1), 2],
+	]
+	for item in loop:
+		var bc: Vector2i = item[0]
+		if sim.cells.has(bc):
+			sim.RemoveAt(bc, true)
+		sim.Build("belt", "belt", bc, int(item[1]))
+	# 往轨道里放 2 颗满电鬼晶形成永动循环
+	for drop_cell in [Vector2i(cx + 3, cy - 1), Vector2i(cx + 4, cy)]:
+		var sc2 := sim.DebugSpawnChargedCrystal(Vector2i(cx + 2, cy - 2))
+		if bool(sc2.get("ok", false)):
+			var cc2: Vector2i = sc2.get("cell", INVALID_CELL)
+			if bool(sim.PickCrystal(cc2).get("ok", false)):
+				sim.DropHeld(drop_cell)
 	sim.DebugRefillAllCrystals()
 	if rig.IsEye():
 		_exit_eye()
-	hud.ShowToast("Debug · 已搭建「双翘脚鬼 + 双顶足 + 搬运手」清场示范阵！")
+	hud.ShowToast("Debug · 已搭建「双翘脚鬼 + 6 格自转传送带 + 装卸臂」清场示范阵！")
 
 
 func _on_next_level(level_id: String) -> void:
@@ -2482,12 +2746,11 @@ func _requested_level() -> String:
 		"--dev-resonance": "01", "--dev-shot-variant": "01",
 		"--dev-select": "01", "--dev-held": "01", "--dev-crystal": "01",
 		"--dev-click-card": "01",
-		"--dev-shot2": "02",
+		"--dev-shot2": "02", "--dev-link": "02",
 		"--dev-shot3": "03", "--dev-eye": "03", "--dev-plan": "03",
-		"--dev-gallery": "03", "--dev-link": "03", "--dev-behemoth": "03",
+		"--dev-gallery": "03", "--dev-behemoth": "03",
 		"--dev-balance": "03", "--dev-art": "03",
-		"--dev-shot4": "04",
-		"--dev-vertical": "05",
+		"--dev-shot4": "03", "--dev-vertical": "03",
 	}
 	for arg in OS.get_cmdline_user_args():
 		if dev_levels.has(arg):
@@ -2523,6 +2786,7 @@ func _on_run_ended_cleanup() -> void:
 	_end_rmb_look()
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	_exit_plan()
+	_set_dismantle_mode(false, false)
 	_clear_build()
 	_clear_selection()
 	_drag_from = INVALID_CELL
@@ -2706,24 +2970,26 @@ func _dev_input() -> void:
 
 
 func _dev_tutorial_shot() -> void:
-	# 拍详尽新手教程（步骤 3：醒目发光引导卡 + 底部卡片聚焦气泡 + 3D 能量光柱信标）。
+	# 拍 7 步新手教程（步骤 2：造第一台顶足机关 + 底部卡片聚焦气泡 + 3D 能量光柱信标）。
 	await get_tree().process_frame
 	await get_tree().create_timer(0.4).timeout
 	hud.HideIntro()
+	sim.SetPrepHold(true)
 	sim.SetPaused(false)
-	_start_tutorial(2)
+	_start_tutorial(1)
 	await get_tree().create_timer(0.6).timeout
 	await _save_shot("tutorial")
 	get_tree().quit(0)
 
 
 func _dev_tutorial_flow() -> void:
-	# 验证 8 步引导流：步骤 3 建机关 → 步骤 4 双信标插晶 → 步骤 5 脉冲闭环 → 步骤 6 双鬼清场线。
+	# 验证 7 步引导流：步骤 2 建机关 → 步骤 3 双信标插晶 → 步骤 4 脉冲闭环 → 步骤 6 传送带/装卸臂轨道。
 	await get_tree().process_frame
 	await get_tree().create_timer(0.4).timeout
 	hud.HideIntro()
+	sim.SetPrepHold(true)
 	sim.SetPaused(false)
-	_start_tutorial(2)
+	_start_tutorial(1)
 	await get_tree().create_timer(0.4).timeout
 	sim.Build("mechanism", "pusher", Vector2i(4, 8), 2)
 	await get_tree().create_timer(0.45).timeout
@@ -2734,7 +3000,7 @@ func _dev_tutorial_flow() -> void:
 	await _save_shot("tutorial_step3")
 	_tut_jump_step(5)
 	await get_tree().create_timer(0.45).timeout
-	await _save_shot("tutorial_step6")
+	await _save_shot("tutorial_step5_auto")
 	get_tree().quit(0)
 
 
@@ -2768,16 +3034,16 @@ func _dev_help_shot() -> void:
 
 
 func _dev_resonance_shot() -> void:
-	# 三只同频鬼一起脉冲，拍下「机器共振」的大波段。
+	# 三只同频翘脚鬼一起脉冲，拍下「机器共振」的大波段。
 	await get_tree().process_frame
 	await get_tree().create_timer(0.3).timeout
 	hud.HideIntro()
 	sim.SetPaused(false)
-	sim.economy.Unlock("swing")
+	sim.economy.budget = maxi(sim.economy.budget, 120)
 	sim.Build("mechanism", "pusher", Vector2i(4, 8), 2)
 	sim.PickCrystal(Vector2i(5, 8))
 	sim.InsertHeld(Vector2i(4, 8))
-	sim.Build("ghost", "swing", Vector2i(6, 8), 0)
+	sim.Build("ghost", "waver", Vector2i(6, 8), 0)
 	sim.Build("mechanism", "pusher", Vector2i(7, 8), 2)
 	sim.PickCrystal(Vector2i(5, 6))
 	sim.InsertHeld(Vector2i(7, 8))
@@ -2815,43 +3081,36 @@ func _dev_shot_variant() -> void:
 	get_tree().quit(0)
 
 
-## 内容陈列：把每一种鬼 / 机关 / 带子 / 臂都摆出来拍一张，检查新模型与配色。
+## 内容陈列：把全部 13 种核心鬼 / 机关 / 机架 / 轨道 / 装卸臂摆出来拍一张。
 func _dev_gallery() -> void:
 	await get_tree().process_frame
 	await get_tree().create_timer(0.4).timeout
 	hud.HideIntro()
 	sim.SetPaused(false)
+	sim.DebugClearBoard()
 	sim.economy.budget = 5000
-	for cell in sim.cells.keys():
-		if sim.cells.has(cell):
-			sim.RemoveAt(cell, true)
-	for entry in GameData.Catalog():
-		sim.economy.Unlock(String(entry.get("id", "")))
-	sim.ExpandTerritory(6)
-	var ghost_row1 := ["waver", "swing", "lantern", "hum", "toll"]
-	for i in ghost_row1.size():
-		sim.Build("ghost", ghost_row1[i], Vector2i(6 + i * 2, 7), 0)
-	var ghost_row2 := ["relay", "anchor", "hammer", "prop", "pendulum"]
-	for i in ghost_row2.size():
-		sim.Build("ghost", ghost_row2[i], Vector2i(6 + i * 2, 9), 0)
-	var mech_ids := ["pusher", "crank", "tuner", "amp", "reach"]
-	for i in mech_ids.size():
-		sim.Build("mechanism", mech_ids[i], Vector2i(6 + i * 2, 11), 0)
-		sim.Build("crystal", "crystal", Vector2i(6 + i * 2, 12), 0)
-	sim.Build("belt", "belt", Vector2i(6, 14), 0)
-	sim.Build("belt", "belt", Vector2i(7, 14), 0)
-	sim.Build("belt", "express", Vector2i(8, 14), 0)
-	sim.Build("swapper", "arm", Vector2i(10, 14), 3)
-	sim.Build("swapper", "hand", Vector2i(12, 14), 0)
-	sim.Build("crystal", "cell", Vector2i(14, 14), 0)
-	rig.focus = Vector2(-1.0, -0.5)
+	sim.DebugUnlockAll()
+	sim.ExpandTerritory(5)
+	var ghosts := ["waver", "relay", "hammer", "pendulum", "anchor"]
+	for i in ghosts.size():
+		sim.Build("ghost", ghosts[i], Vector2i(3 + i * 2, 5), 0)
+	var mechs := ["pusher", "crank", "lifter"]
+	for i in mechs.size():
+		sim.Build("mechanism", mechs[i], Vector2i(4 + i * 2, 8), 0)
+		sim.Build("crystal", "crystal", Vector2i(4 + i * 2, 9), 0)
+	sim.Build("deck", "gantry", Vector2i(10, 8), 0, 1)
+	sim.Build("belt", "belt", Vector2i(4, 11), 0)
+	sim.Build("belt", "belt", Vector2i(5, 11), 0)
+	sim.Build("belt", "elevator", Vector2i(7, 11), 0)
+	sim.Build("swapper", "arm", Vector2i(9, 11), 3)
+	rig.focus = Vector2(0.0, 0.2)
 	rig.zoom_index = 2
 	await get_tree().create_timer(1.0).timeout
 	await _save_shot("gallery")
 	get_tree().quit(0)
 
 
-## 第五夜立体机关验收：顶升机直顶二层鬼 / 二层锤鬼高空砸一层摆锤 / 升降梯提晶 / 上下叠鬼烧出清场线。
+## 第三夜立体机关验收：顶升机直顶二层鬼 / 二层锤鬼高空砸一层摆锤 / 升降梯提晶 / 3 层叠构。
 func _dev_vertical() -> void:
 	await get_tree().process_frame
 	await get_tree().create_timer(0.4).timeout
@@ -2866,7 +3125,7 @@ func _dev_vertical() -> void:
 	# 2) 给 L1 顶足机关 (5,8,1) 插晶 → 推倒 L1 锤鬼 (5,9,1) 高空重锤砸向 L0 摆锤 (6,9,0)！
 	if bool(sim.PickCrystal(Vector2i(5, 6), 0).get("ok", false)):
 		sim.InsertHeld(Vector2i(5, 8), 1)
-	# 3) 在东侧叠一对 L0+L1 双层翘脚鬼 + L0 升降梯送晶上二层（展示立体清场线与垂直物流）
+	# 3) 在东侧叠一对 L0+L1 双层翘脚鬼 + L2 接力鬼 + L0 升降梯送晶上二层
 	sim.Build("deck", "gantry", Vector2i(8, 8), 0, 1)
 	sim.Build("deck", "gantry", Vector2i(9, 8), 0, 1)
 	sim.Build("ghost", "waver", Vector2i(8, 8), 0, 0)
@@ -2874,14 +3133,12 @@ func _dev_vertical() -> void:
 	sim.Build("ghost", "waver", Vector2i(8, 8), 0, 1)
 	sim.Build("mechanism", "pusher", Vector2i(9, 8), 2, 1)
 	sim.Build("deck", "gantry", Vector2i(8, 8), 0, 2)
-	sim.Build("ghost", "lantern", Vector2i(8, 8), 0, 2)
-	# 给新增两台机关供电，再丢一颗晶上 L0 升降梯 (8,6,0)
+	sim.Build("ghost", "relay", Vector2i(8, 8), 0, 2)
 	for target_m in [[Vector2i(9, 8), 0], [Vector2i(9, 8), 1]]:
 		var sc := sim.DebugSpawnChargedCrystal(Vector2i(9, 7), "crystal", 0)
 		if bool(sc.get("ok", false)):
 			if bool(sim.PickCrystal(sc["cell"], int(sc["layer"])).get("ok", false)):
 				sim.InsertHeld(target_m[0], int(target_m[1]))
-	# 把 (8,6,1) 初始空晶移开，在 (8,6,1) 建二层悬边带子接住升降梯提上来的晶（运到东侧悬边后顺重力落回 L0）
 	if bool(sim.PickCrystal(Vector2i(8, 6), 1).get("ok", false)):
 		sim.DropHeld(Vector2i(7, 5), 0)
 	sim.Build("belt", "belt", Vector2i(8, 6), 0, 1)
@@ -2906,7 +3163,6 @@ func _dev_vertical() -> void:
 	])
 	await _save_shot("vertical_overview")
 
-	# 切到 L1 施工层 + 悬停预览二层机架，验证半透明浮空蓝图网
 	_set_active_layer(1, false)
 	_select_build("deck", "gantry")
 	_dev_hover_cell = Vector2i(7, 7)
@@ -2916,14 +3172,12 @@ func _dev_vertical() -> void:
 	_clear_build()
 	world.SetPlacementPreview({}, INVALID_CELL, 0, false)
 
-	# 切回 L0 并开启层切透视 (Z)，验证上层隐藏后底层顶升机/升降梯清晰可见
 	_set_active_layer(0, false)
 	_toggle_layer_slice()
 	await get_tree().create_timer(0.35).timeout
 	await _save_shot("vertical_slice")
 	_toggle_layer_slice()
 
-	# 第一人称走入立体工场内部仰望龙门机架与高空锤鬼
 	_enter_eye_smart(false)
 	rig.MoveEyeTo(Vector2i(7, 11), sim.grid, 1.55)
 	var look_pt := Vector3(sim.grid.CellToWorld(Vector2i(7, 7)).x, 1.55, sim.grid.CellToWorld(Vector2i(7, 7)).y)
@@ -2933,15 +3187,14 @@ func _dev_vertical() -> void:
 	await get_tree().create_timer(0.4).timeout
 	await _save_shot("vertical_eye")
 	_exit_eye()
-	# 顺便拍一张 5 夜选关界面验收图（确保 5 张夜卡与滚动布局干净清晰）
 	hud.ShowIntro()
-	hud.ShowStageSelect("")
+	hud.ShowStageSelect()
 	await get_tree().create_timer(0.35).timeout
 	await _save_shot("vertical_stage_select")
 	get_tree().quit(0)
 
 
-## 美术陈列室与资产接入自检：打印所有槽位状态，并将全 24 种蓝图 + 3 层叠构塔 + 4 种魅排布验收。
+## 美术陈列室与资产接入自检：打印所有槽位状态，并排布全 13 种精简蓝图 + 3 层叠构塔 + 4 种魅。
 func _dev_art() -> void:
 	await get_tree().process_frame
 	await get_tree().create_timer(0.35).timeout
@@ -2951,38 +3204,29 @@ func _dev_art() -> void:
 	sim.DebugClearBoard()
 	sim.economy.budget = 9999
 	sim.DebugUnlockAll()
-	sim.ExpandTerritory(8)
+	sim.ExpandTerritory(5)
 
-	# 第 1~2 排：全部 10 种鬼
-	var g1 := ["waver", "swing", "lantern", "hum", "toll"]
-	for i in g1.size():
-		sim.Build("ghost", g1[i], Vector2i(5 + i * 2, 6), 0, 0)
-	var g2 := ["relay", "anchor", "hammer", "prop", "pendulum"]
-	for i in g2.size():
-		sim.Build("ghost", g2[i], Vector2i(5 + i * 2, 8), 0, 0)
-	# 第 3 排：全部 6 种机关（含新顶升机）
-	var mechs := ["pusher", "crank", "lifter", "tuner", "amp", "reach"]
+	var ghosts := ["waver", "relay", "hammer", "pendulum", "anchor"]
+	for i in ghosts.size():
+		sim.Build("ghost", ghosts[i], Vector2i(3 + i * 2, 4), 0, 0)
+	var mechs := ["pusher", "crank", "lifter"]
 	for i in mechs.size():
-		sim.Build("mechanism", mechs[i], Vector2i(4 + i * 2, 10), 0, 0)
-	# 第 4 排：物流 + 晶体 + 3 层叠构示范塔（L0 顶升机 -> L1 机架+翘脚鬼 -> L2 机架+灯笼鬼）
-	sim.Build("belt", "belt", Vector2i(4, 12), 0, 0)
-	sim.Build("belt", "express", Vector2i(6, 12), 0, 0)
-	sim.Build("belt", "elevator", Vector2i(8, 12), 0, 0)
-	sim.Build("swapper", "arm", Vector2i(10, 12), 3, 0)
-	sim.Build("swapper", "hand", Vector2i(12, 12), 0, 0)
-	sim.Build("crystal", "crystal", Vector2i(14, 12), 0, 0)
-	sim.Build("crystal", "cell", Vector2i(15, 12), 0, 0)
-	# 3 层立体样本塔
-	sim.Build("deck", "gantry", Vector2i(15, 8), 0, 1)
-	sim.Build("deck", "gantry", Vector2i(15, 8), 0, 2)
-	sim.Build("mechanism", "lifter", Vector2i(15, 8), 0, 0)
-	sim.Build("ghost", "waver", Vector2i(15, 8), 0, 1)
-	sim.Build("ghost", "lantern", Vector2i(15, 8), 0, 2)
-	# 4 种魅样本（暂停态展示全部 4 种原型：普通 / 疾魅 / 甲魅 / 魅王）
-	sim.SpawnEnemy(sim.grid.CellToWorld(Vector2i(5, 14)), 50.0, 0.55, 1.0, false)
-	sim.SpawnEnemy(sim.grid.CellToWorld(Vector2i(8, 14)), 30.0, 0.95, 1.0, false)
-	sim.SpawnEnemy(sim.grid.CellToWorld(Vector2i(11, 14)), 120.0, 0.42, 0.4, false)
-	sim.SpawnEnemy(sim.grid.CellToWorld(Vector2i(14, 14)), 300.0, 0.20, 0.2, true)
+		sim.Build("mechanism", mechs[i], Vector2i(4 + i * 2, 7), 0, 0)
+	sim.Build("belt", "belt", Vector2i(4, 10), 0, 0)
+	sim.Build("belt", "elevator", Vector2i(6, 10), 0, 0)
+	sim.Build("swapper", "arm", Vector2i(8, 10), 3, 0)
+	sim.Build("crystal", "crystal", Vector2i(10, 10), 0, 0)
+	# 3 层立体样本塔（L0 顶升机 -> L1 翘脚鬼 -> L2 接力鬼）
+	sim.Build("deck", "gantry", Vector2i(12, 7), 0, 1)
+	sim.Build("deck", "gantry", Vector2i(12, 7), 0, 2)
+	sim.Build("mechanism", "lifter", Vector2i(12, 7), 0, 0)
+	sim.Build("ghost", "waver", Vector2i(12, 7), 0, 1)
+	sim.Build("ghost", "relay", Vector2i(12, 7), 0, 2)
+	# 4 种魅样本
+	sim.SpawnEnemy(sim.grid.CellToWorld(Vector2i(3, 12)), 50.0, 0.55, 1.0, false)
+	sim.SpawnEnemy(sim.grid.CellToWorld(Vector2i(6, 12)), 30.0, 0.95, 1.0, false)
+	sim.SpawnEnemy(sim.grid.CellToWorld(Vector2i(9, 12)), 120.0, 0.42, 0.4, false)
+	sim.SpawnEnemy(sim.grid.CellToWorld(Vector2i(12, 12)), 300.0, 0.20, 0.2, true)
 
 	rig.focus = Vector2(0.0, 0.2)
 	rig.zoom_index = 2
@@ -2991,44 +3235,38 @@ func _dev_art() -> void:
 	get_tree().quit(0)
 
 
-## 第四夜（锚钟合奏）：验证试机阶段、长撬+撑鬼双支撑锚鬼、放置预览、工场手记、工场菜单、无尽守夜。
+## 面板与系统验收：验证手记、设置抽屉、放置预览与无尽守夜。
 func _dev_shot4() -> void:
 	await get_tree().process_frame
 	await get_tree().create_timer(0.4).timeout
 	hud.HideIntro()
 	sim.SetPrepHold(true)
 	sim.SetPaused(false)
-	# 给西侧长撬插晶，并在撑鬼东侧补一台顶足机关顶直撑鬼 → 瞬间双支撑唤醒锚鬼！
-	if bool(sim.PickCrystal(Vector2i(6, 9)).get("ok", false)):
-		sim.InsertHeld(Vector2i(6, 7))
-	sim.Build("mechanism", "pusher", Vector2i(10, 7), 2)
-	if bool(sim.PickCrystal(Vector2i(10, 9)).get("ok", false)):
-		sim.InsertHeld(Vector2i(10, 7))
-	await get_tree().create_timer(2.8).timeout
-	await _save_shot("night4_linkage")
+	if bool(sim.PickCrystal(Vector2i(6, 5), 0).get("ok", false)):
+		sim.InsertHeld(Vector2i(6, 6), 0)
+	if bool(sim.PickCrystal(Vector2i(5, 6), 0).get("ok", false)):
+		sim.InsertHeld(Vector2i(5, 8), 1)
+	await get_tree().create_timer(2.4).timeout
+	await _save_shot("night3_linkage")
 
-	# 放置预览 + 场强探针（展示 3D 全息鬼轮廓 + 相干越线预测）
 	_select_build("ghost", "waver")
-	_dev_hover_cell = Vector2i(8, 10)
+	_dev_hover_cell = Vector2i(8, 8)
 	await get_tree().create_timer(0.25).timeout
-	await _save_shot("night4_preview")
+	await _save_shot("night3_preview")
 	_dev_hover_cell = INVALID_CELL
 	_clear_build()
 	world.SetPlacementPreview({}, INVALID_CELL, 0, false)
 
-	# 工场手记（包含刚触发的发现）
 	hud.ToggleCodex("discoveries")
 	await get_tree().create_timer(0.25).timeout
 	await _save_shot("codex")
 	hud.ToggleCodex()
 
-	# 工场菜单
 	hud.ToggleMenu()
 	await get_tree().create_timer(0.25).timeout
 	await _save_shot("menu")
 	hud.ToggleMenu()
 
-	# 通关后进入无尽守夜 + 2× 速度
 	sim.SetPrepHold(false)
 	sim._win()
 	await get_tree().create_timer(0.2).timeout
@@ -3044,7 +3282,7 @@ func _dev_shot4() -> void:
 
 
 func _dev_shot2() -> void:
-	# 第二夜（脉冲走廊）：展示西边翘脚鬼通电自动唤醒东边接力鬼 + 走廊轨道物流。
+	# 第二夜（机巧联动）：北侧翘脚鬼唤醒接力鬼，南侧顶足推倒锤鬼重锤摆锤鬼 + 轨道供能。
 	await get_tree().process_frame
 	await get_tree().create_timer(0.6).timeout
 	await _save_shot("night2_intro")
@@ -3054,37 +3292,37 @@ func _dev_shot2() -> void:
 	sim.Build("mechanism", "pusher", Vector2i(5, 4), 2)
 	if bool(sim.PickCrystal(Vector2i(6, 4)).get("ok", false)):
 		sim.InsertHeld(Vector2i(5, 4))
-	sim.Build("ghost", "relay", Vector2i(11, 4), 0)
-	sim.Build("belt", "belt", Vector2i(4, 3), 0)
+	sim.Build("mechanism", "pusher", Vector2i(4, 8), 0)
+	if bool(sim.PickCrystal(Vector2i(4, 7)).get("ok", false)):
+		sim.InsertHeld(Vector2i(4, 8))
 	sim.Build("belt", "belt", Vector2i(5, 3), 0)
-	sim.Build("swapper", "arm", Vector2i(6, 3), 2)
+	sim.Build("belt", "belt", Vector2i(6, 3), 1)
+	sim.Build("swapper", "arm", Vector2i(6, 4), 3)
 	await get_tree().create_timer(2.6).timeout
 	await _save_shot("night2")
 	get_tree().quit(0)
 
 
-## 第三夜（大地图）：拍开局的小领地、一条物流线，以及领地外引鬼的越界哨站。
+## 第三夜（叠构高塔）：拍开局紧凑领地、双层联动，以及领地外越界哨站。
 func _dev_shot3() -> void:
 	await get_tree().process_frame
 	await get_tree().create_timer(0.6).timeout
 	await _save_shot("night3_intro")
 	hud.HideIntro()
+	sim.SetPrepHold(true)
 	sim.SetPaused(false)
-	sim.economy.Unlock("arm")
 	sim.economy.budget = maxi(sim.economy.budget, 200)
-	# 起手机关上电
-	if bool(sim.PickCrystal(Vector2i(10, 11)).get("ok", false)):
-		sim.InsertHeld(Vector2i(11, 10))
-	# 领地内摆一条短物流线
-	sim.Build("belt", "belt", Vector2i(12, 12), 0)
-	sim.Build("belt", "belt", Vector2i(13, 12), 0)
-	sim.Build("swapper", "arm", Vector2i(12, 13), 3)
-	# 越界哨站：一只鬼 + 一台机关，脚下会亮红环，每波多引 1 只魅
-	sim.Build("ghost", "waver", Vector2i(6, 11), 0)
-	sim.Build("mechanism", "pusher", Vector2i(7, 11), 2)
-	await get_tree().create_timer(0.5).timeout
-	if bool(sim.PickCrystal(Vector2i(12, 11)).get("ok", false)):
-		sim.InsertHeld(Vector2i(7, 11))
+	if bool(sim.PickCrystal(Vector2i(6, 5), 0).get("ok", false)):
+		sim.InsertHeld(Vector2i(6, 6), 0)
+	if bool(sim.PickCrystal(Vector2i(5, 6), 0).get("ok", false)):
+		sim.InsertHeld(Vector2i(5, 8), 1)
+	# 越界哨站：领地外立一只翘脚鬼 + 顶足机关，脚下亮红环
+	sim.Build("ghost", "waver", Vector2i(2, 7), 0, 0)
+	sim.Build("mechanism", "pusher", Vector2i(3, 7), 2, 0)
+	var sc := sim.DebugSpawnChargedCrystal(Vector2i(3, 6), "crystal", 0)
+	if bool(sc.get("ok", false)):
+		if bool(sim.PickCrystal(sc["cell"], 0).get("ok", false)):
+			sim.InsertHeld(Vector2i(3, 7), 0)
 	await get_tree().create_timer(2.4).timeout
 	await _save_shot("night3")
 	get_tree().quit(0)
@@ -3224,61 +3462,46 @@ func _dev_crystal() -> void:
 	get_tree().quit(0)
 
 
-## 机械联动演示：锤鬼砸摆锤；长撬 + 撑鬼一起把锚鬼撑起来。
+## 机械联动演示：第二夜里翘脚鬼唤醒接力鬼、顶足推倒锤鬼重锤摆锤。
 func _dev_link() -> void:
 	await get_tree().process_frame
 	hud.HideIntro()
+	sim.SetPrepHold(true)
 	sim.SetPaused(false)
-	# 上排：顶足 → 锤鬼 → 摆锤
-	sim.Build("mechanism", "pusher", Vector2i(9, 12), 0)
-	sim.Build("ghost", "hammer", Vector2i(10, 12), 0)
-	sim.Build("ghost", "pendulum", Vector2i(11, 12), 0)
-	# 下排：长撬 + 撑鬼 → 锚鬼
-	sim.Build("ghost", "anchor", Vector2i(10, 13), 0)
-	sim.Build("mechanism", "crank", Vector2i(9, 13), 0)
-	sim.Build("ghost", "prop", Vector2i(11, 13), 0)
-	sim.Build("mechanism", "pusher", Vector2i(12, 13), 2)
-	# 供电（用地图上的充能晶 + 一颗新晶）
-	sim.PickCrystal(Vector2i(10, 11))
-	sim.InsertHeld(Vector2i(9, 12))
-	sim.PickCrystal(Vector2i(12, 11))
-	sim.InsertHeld(Vector2i(9, 13))
-	var rb := sim.Build("crystal", "crystal", Vector2i(13, 12))
-	var c: SimCrystal = sim.crystals.get(int(rb.get("id", -1)))
-	if c != null:
-		c.charge = 5.0
-	sim.PickCrystal(Vector2i(13, 12))
-	sim.InsertHeld(Vector2i(12, 13))
-	rig.focus = Vector2(0.0, 1.0)
+	# 北排：顶足 → 翘脚鬼 (4,4) → 唤醒接力鬼 (8,4)
+	sim.Build("mechanism", "pusher", Vector2i(5, 4), 2)
+	if bool(sim.PickCrystal(Vector2i(6, 4)).get("ok", false)):
+		sim.InsertHeld(Vector2i(5, 4))
+	# 南排：顶足 (4,8) 东推 → 锤鬼 (5,8) 重锤摆锤鬼 (6,8)
+	sim.Build("mechanism", "pusher", Vector2i(4, 8), 0)
+	if bool(sim.PickCrystal(Vector2i(4, 7)).get("ok", false)):
+		sim.InsertHeld(Vector2i(4, 8))
+	rig.focus = Vector2(-1.0, 0.5)
 	rig.zoom_index = 2
 	await get_tree().create_timer(0.5).timeout
 	await _save_shot("link_setup")
-	await get_tree().create_timer(2.5).timeout
-	var brace: SimGhost = null
-	var anchor: SimGhost = null
+	await get_tree().create_timer(2.6).timeout
 	var pend: SimGhost = null
+	var relay_g: SimGhost = null
 	for gid in sim.ghosts:
 		var g: SimGhost = sim.ghosts[gid]
-		if g.type_id == "prop":
-			brace = g
-		elif g.type_id == "anchor":
-			anchor = g
-		elif g.type_id == "pendulum":
+		if g.type_id == "pendulum":
 			pend = g
-	print("DEV_LINK strikes=%d pend_pulses=%d brace_load=%d anchor_standing=%s links=%d" % [
+		elif g.type_id == "relay":
+			relay_g = g
+	print("DEV_LINK strikes=%d pend_pulses=%d relay_pulses=%d links=%d" % [
 		int(sim.stats.get("strikes", 0)),
 		pend.pulse_total if pend != null else -1,
-		brace.support_load if brace != null else -1,
-		str(anchor.standing) if anchor != null else "?",
+		relay_g.pulse_total if relay_g != null else -1,
 		sim.links.size(),
 	])
 	await _save_shot("link")
 	_enter_eye()
-	rig.MoveEyeTo(Vector2i(11, 16), sim.grid, 2.2)
-	var target := Vector3(0.0, 0.8, 1.5)
+	rig.MoveEyeTo(Vector2i(6, 10), sim.grid, 2.0)
+	var target := Vector3(sim.grid.CellToWorld(Vector2i(5, 7)).x, 0.8, sim.grid.CellToWorld(Vector2i(5, 7)).y)
 	var d := target - rig.eye_pos
 	rig.eye_yaw = atan2(-d.x, -d.z)
-	rig.eye_pitch = -0.38
+	rig.eye_pitch = -0.30
 	await get_tree().create_timer(0.5).timeout
 	await _save_shot("link_eye")
 	_exit_eye()
@@ -3376,9 +3599,13 @@ func _dev_smoke() -> void:
 
 func _dev_shot() -> void:
 	await get_tree().process_frame
-	await get_tree().create_timer(0.6).timeout
+	await get_tree().create_timer(0.5).timeout
 	await _save_shot("intro")
+	hud.ShowStageSelect()
+	await get_tree().create_timer(0.35).timeout
+	await _save_shot("stage_select")
 	hud.HideIntro()
+	sim.SetPrepHold(true)
 	sim.SetPaused(false)
 	sim.Build("mechanism", "pusher", Vector2i(4, 8), 2)
 	sim.PickCrystal(Vector2i(5, 8))
@@ -3386,48 +3613,68 @@ func _dev_shot() -> void:
 	await get_tree().create_timer(2.2).timeout
 	await _save_shot("play")
 
-	# 第二只鬼：同频，但振幅更大、射程更短。两只一起立正后拍一张干涉图。
-	sim.economy.Unlock("swing")
-	sim.Build("ghost", "swing", Vector2i(6, 8), 0)
-	sim.Build("mechanism", "pusher", Vector2i(7, 8), 2)
+	# 俯视悬停 3D 物理受力点提示验收
+	_dev_hover_cell = Vector2i(3, 8)
+	await get_tree().create_timer(0.25).timeout
+	await _save_shot("hover_gizmo")
+	_dev_hover_cell = INVALID_CELL
+
+	# 右上角设置/操作提示/手记抽屉验收
+	hud.ToggleMenu()
+	await get_tree().create_timer(0.25).timeout
+	await _save_shot("settings_menu")
+	hud.ToggleMenu()
+
+	# 第二只同频翘脚鬼：两只并肩立正，叠出金白清场线
+	sim.Build("ghost", "waver", Vector2i(3, 7), 0)
+	sim.Build("mechanism", "pusher", Vector2i(4, 7), 2)
 	if bool(sim.PickCrystal(Vector2i(5, 6)).get("ok", false)):
-		sim.InsertHeld(Vector2i(7, 8))
+		sim.InsertHeld(Vector2i(4, 7))
 	await get_tree().create_timer(2.6).timeout
 	await _save_shot("duo")
 
 	# 在两只鬼的叠加点放一只厚魅，让它被清场线直接抹掉，拍下「一拱全爆」的反馈
-	sim.SpawnEnemy(Vector2(-1.5, 2.0), 500.0, 0.0)
+	sim.SpawnEnemy(sim.grid.CellToWorld(Vector2i(3, 7)) + Vector2(-0.8, 0.5), 500.0, 0.0)
 	await get_tree().create_timer(0.28).timeout
 	await _save_shot("clear")
-	await get_tree().create_timer(0.8).timeout
+	await get_tree().create_timer(0.6).timeout
 
-	# 甲魅与普通魅的对照：放在场边、射程外，只拍造型
-	sim.SpawnEnemy(Vector2(4.6, -4.4), 130.0, 0.0, 0.4)
-	sim.SpawnEnemy(Vector2(5.4, -3.2), 40.0, 0.0, 1.0)
-	await get_tree().create_timer(0.5).timeout
-	await _save_shot("armor")
-
-	# 搬运手：自动化换晶的第一个形态
-	sim.economy.Unlock("hand")
-	sim.Build("swapper", "hand", Vector2i(7, 7))
-	await get_tree().create_timer(1.0).timeout
+	# 传送带 + 装卸臂闭合供能轨道（无搬运手后的纯机械自动化核心）
+	sim.DebugAddBudget(80)
+	sim.Build("swapper", "arm", Vector2i(5, 8), 3)
+	for item in [
+		[Vector2i(6, 9), 3], [Vector2i(6, 8), 3], [Vector2i(6, 7), 0],
+		[Vector2i(7, 7), 1], [Vector2i(7, 8), 1], [Vector2i(7, 9), 2],
+	]:
+		sim.Build("belt", "belt", item[0], int(item[1]))
+	var sc := sim.DebugSpawnChargedCrystal(Vector2i(5, 5), "crystal", 0)
+	if bool(sc.get("ok", false)):
+		if bool(sim.PickCrystal(sc["cell"]).get("ok", false)):
+			sim.DropHeld(Vector2i(6, 7))
+	await get_tree().create_timer(1.2).timeout
 	await _save_shot("swapper")
 
-	# 魅王：只拍它站在场外、血条在顶上的样子
-	sim.SpawnEnemy(Vector2(4.2, -4.2), 320.0, 0.19, 0.2, true)
-	await get_tree().create_timer(0.6).timeout
-	await _save_shot("boss")
+	# 拆除模式验收：亮起红框 + 返还金额预演
+	_set_dismantle_mode(true, false)
+	_dev_hover_cell = Vector2i(6, 7)
+	await get_tree().create_timer(0.25).timeout
+	await _save_shot("dismantle_mode")
+	_dev_hover_cell = INVALID_CELL
+	_set_dismantle_mode(false, false)
 
-	# 把第一波改成从西边来，让它走进鬼的射程，拍一张交战画面
-	if sim.waves.defs.size() > 0:
-		var groups: Array = sim.waves.defs[0].get("groups", [])
-		if groups.size() > 0:
-			groups[0]["center_deg"] = 180.0
+	# 自由指针漫游视角验收（无中心准星）
+	_enter_eye_smart(false)
+	await get_tree().create_timer(0.35).timeout
+	await _save_shot("eye_free")
+	_exit_eye()
+
+	# 魅王造型与交战画面
+	sim.SetPrepHold(false)
 	sim.waves.prep_timer = 0.1
-	await get_tree().create_timer(5.0).timeout
+	await get_tree().create_timer(4.2).timeout
 	await _save_shot("wave")
 
-	# 结算面板：造一份「清场流 + 半自动 + 调场」的统计，拍夜间报告
+	# 结算面板：居中清晰展示夜间报告与无遮挡按钮
 	sim.stats = {
 		"pulses": 46, "killed": 14, "cleared_killed": 9, "breached": 0,
 		"built": 12, "spent": 74, "manual_inserts": 3, "auto_swaps": 6, "moves": 4,

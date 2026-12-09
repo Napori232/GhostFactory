@@ -65,7 +65,7 @@ static func Summary(stats: Dictionary, breaches: int) -> String:
 	if belt >= 20 and auto > 0:
 		second = "鬼晶在带子上跑了 %d 趟，装卸臂换了 %d 次料——这条产线会自己转。" % [belt, auto]
 	elif auto > 0 and manual > 0:
-		second = "搬运手接走了一部分腿，剩下的还是你自己跑。"
+		second = "装卸臂与轨道接走了一部分腿，剩下的还是你自己跑。"
 	elif auto > 0:
 		second = "换晶几乎全交给了自动化，你把时间花在摆位上。"
 	elif manual >= 8:

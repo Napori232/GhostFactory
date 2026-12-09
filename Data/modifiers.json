@@ -7,10 +7,10 @@
       "budget_mult": 0.7
     },
     {
-      "id": "solo",
-      "name": "孤军",
-      "desc": "没有搬运手，只能手搬",
-      "disable": ["hand"]
+      "id": "manual",
+      "name": "纯手搬",
+      "desc": "禁用装卸臂，纯手搬与直连轨道",
+      "disable": ["arm"]
     },
     {
       "id": "rush",
