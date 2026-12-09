@@ -1,0 +1,244 @@
+schema_version: "art_requirements/v1.1"
+discipline: "art"
+milestone_scope: "vertical_slice_v17_three_nights"
+
+understanding_echo:
+  summary: "本作是深蓝黑阴间精密工场风的 3D 物理机械塔防：用低饱和暗钢底板与半透镂空立体机架托起热力图，靠青绿鬼能、黄铜机关、冰蓝/暖金机械鬼与绯红魅的强色彩剪影分层，让玩家 1 秒看清受力方向、鬼晶充能态与三层叠构拓扑。"
+  anti_examples:
+    - "绝不做成写实 PBR 高反光写实工厂或满地杂乱装饰，以免淹没地面伤害/清场热力图与敌军行进红道。"
+    - "绝不做成纯黑盒或抽象色块，每台鬼与机关的受力朝向（+Z 翘脚/顶杆/取晶口）和通电/充能状态必须在 1152x648 俯视尺度下直觉可读。"
+    - "绝不把已精简删除的旧蓝图（搬运手 hand 等 11 项）重新纳入排期，严守 v17.0 的 13 张核心机械蓝图与 4 种魅边界。"
+
+explicit_na_refs: []
+
+global_constraints:
+  visual_direction: "中小体量 3D 低模风格化工业怪谈（深蓝黑阴间精密工场底 + 青绿鬼能发光聚焦 + 黄铜精密机械 + 强轮廓光绯红魅），零代码热替换管线优先支持 .tscn/.glb，亦兼容 2.5D 透明立绘 .png 平滑过渡。"
+  camera_framing: "双视角无缝兼容：俯视建造视角（约 45° 斜俯视，基准视口 1152x648，16:9，强图底分离，确保地面脉冲热力图与红色来袭路线清晰）与第一人称自由漫游视角（1.55m 视角高度近距离穿行与仰望 3 层立体机关塔）。"
+  color_palette:
+    primary_bg: "#070B11"
+    floor_steel: "#0B1016"
+    ghost_energy_cyan: "#4FD6C0"
+    ghost_passive_ice: "#79D4FF"
+    mech_brass: "#C9A06A"
+    structure_steel: "#587892"
+    accent_amber: "#FFB454"
+    enemy_crimson: "#C73D6B"
+    danger_red: "#FF5F6D"
+  spatial_and_pipeline_specs:
+    cell_size_meters: 1.0
+    layer_height_meters: 1.65
+    axes: "+Y 向上，+Z 朝前（鬼翘脚/砸向、机关顶杆、传送带流向、装卸臂来料侧全部对齐本地 +Z）"
+    pivot: "底部中心 (0, 0, 0)，底座底面紧贴 Y=0，鬼的物理倒立摆倾角绕局部 X 轴旋转"
+    base_viewport: "1152x648 (16:9)"
+    asset_priority: ".tscn > .glb > .gltf > .png (2.5D 立绘)"
+    polycount_budget: "常规鬼/机关/物流 500~2500 tris；高复用件（龙门机架/传送带）200~800 tris；魅王 Boss 2000~5000 tris"
+    texture_and_sprite_rules: "单实体贴图 512x512 或 1024x1024；2D/UI 交付必须为 32 位透明 PNG 且紧凑裁切无白边；>=4 帧连续动效必须输出 Sprite Sheet 拼图，严禁散图或 GIF 直转"
+    git_and_naming_lock: "目录大驼峰或按 Data/art.json 锁定路径，资源文件名全小写下划线；资产进入归档/热替换路径后严禁随意重命名，改稿直接覆盖同名文件"
+  visual_anti_rules:
+    - "严禁写实 PBR 重贴图、高反光镜面地板或杂乱地面贴花，避免与地面橙色伤害区/金白清场线热力图打架。"
+    - "严禁将龙门机架（gantry）做成不透光实心板，必须采用四角细立柱 + 镂空钢格栅，确保俯视与仰视均可看穿下层机关与热力图。"
+    - "严禁单层鬼与机关模型总高度超过 1.38m（除跨越层高的 lifter 顶杆与 elevator 井道外），防止穿顶穿透上层 L1 龙门机架底面（Y=1.55m）。"
+    - "严禁交付 4 帧及以上零散序列帧或用 GIF 转换 Sprite Sheet，严禁残留半透明白边/黑边脏像素。"
+    - "严禁额外扩增已裁撤的 11 项废弃实体（hand/swing/lantern/hum/toll/prop/tuner/amp/reach/express/cell），所有美术产出严格锁定在 21 个视觉槽位 + 13 张蓝图图标 + 1 张主视觉背景内。"
+  style_reference_images:
+    - path: "_shots/art_showcase.png"
+      usage: "锚定 v17.0 全部 13 蓝图 + 3 层叠构塔 + 4 种魅的体量比例、色板对比与底栏 13 卡密度"
+    - path: "_shots/vertical_overview.png"
+      usage: "锚定第三夜 Z 轴三层立体机架的镂空透视度、地面清场热力图与来袭红道图底分离标准"
+
+stage_deliverables:
+  - req_id: "ART-001"
+    tree_path: "SYSTEMS/SYS-001"
+    title: "基础力阈值鬼：翘脚鬼（waver）"
+    linked_gdd_ref: "GDD-M01"
+    priority: "P0"
+    size_hint: "M"
+    linked_state_ids: ["ST_GHOST_ANGLE", "ST_GHOST_STANDING"]
+    trigger_event_ids: ["EVT_GHOST_STOOD", "EVT_GHOST_PULSE", "EVT_GHOST_FELL"]
+    reuse_group: "GHOST_RIG_CORE"
+    deliverable_spec: "交付翘脚鬼资产（Assets/Art/models/ghosts/waver.glb 或 sprites/ghosts/waver.png）。尺寸约 0.62x1.02x0.46m，冰蓝主色（#79D4FF）配冷白自发光核心（#C8F2FF）。必须在 +Z 侧做出明显翘起的前脚/支撑舌片，与 -Z 平整背部形成一眼可辨的方向差异，让玩家直觉读懂“顶起翘脚会立正、从背后推反会倒”。预留 BodyPivot、HeadGlow、FootAnchor 挂点及可选 idle/stand/pulse/fall 动画。"
+    acceptance_criteria:
+      - "[ART-001-AC1] 放入 Assets/Art/models/ghosts/waver.glb 后运行 --dev-art 自检识别为 [3D]（或 sprites/ 识别为 [2.5D]），原点严格落于底部中心 (0,0,0) 且高度 <= 1.38m。"
+      - "[ART-001-AC2] 在 1152x648 俯视与第一人称视角下，1 秒内可分辨 +Z 翘脚受力面与 -Z 背面；BodyPivot 随物理倾角旋转无穿地，立正时 HeadGlow 自动点亮。"
+
+  - req_id: "ART-002"
+    tree_path: "SYSTEMS/SYS-001"
+    title: "物理连锁三鬼套件：接力鬼（relay）、锤鬼（hammer）、摆锤鬼（pendulum）"
+    linked_gdd_ref: "GDD-M01"
+    priority: "P0"
+    size_hint: "L"
+    linked_state_ids: ["ST_GHOST_ANGLE", "ST_GHOST_ANGULAR_VEL", "ST_RELAY_COOLDOWN"]
+    trigger_event_ids: ["EVT_GHOST_PULSE", "EVT_GHOST_STRUCK", "EVT_GHOST_FELL"]
+    reuse_group: "GHOST_RIG_CORE"
+    deliverable_spec: "交付第二夜核心连锁三鬼资产（models/ghosts/relay.glb、hammer.glb、pendulum.glb，或对应 sprites/）。三者底座均 <=0.85x0.85m、高度 1.30~1.38m，以强剪影区分功能：接力鬼（#B6A0FF 淡紫）采用细长天线/共鸣环塔造型（无须机关顶推）；锤鬼（#C8A97E 暖铜 + #FFE0A8 金光）采用头重脚轻大锤首朝向 +Z 砸击造型（强调背后推倒砸前方）；摆锤鬼（#D9A6FF 紫晶）采用倒立单摆长杆配底部/顶部配重球造型。统一预留 BodyPivot、HeadGlow、FootAnchor 挂点，锤鬼额外支持 strike 动画。"
+    acceptance_criteria:
+      - "[ART-002-AC1] 三只鬼在 1152x648 同屏摆放在 15x11 棋盘上时，纯靠剪影轮廓即可在 1 秒内无歧义区分 relay / hammer / pendulum。"
+      - "[ART-002-AC2] 锤鬼绕 BodyPivot 向 +Z 倾倒砸向邻格或下层摆锤时，视觉锤头落点与物理邻格方向（+Z）完全一致，无穿模闪烁。"
+      - "[ART-002-AC3] 单体三角面均控制在 500~2500 tris，贴图共用 GHOST_RIG_CORE 规范材质且运行 --dev-art 零报错。"
+
+  - req_id: "ART-003"
+    tree_path: "SYSTEMS/SYS-001"
+    title: "双支撑高阶鬼：锚鬼（anchor）"
+    linked_gdd_ref: "GDD-M01"
+    priority: "P1"
+    size_hint: "M"
+    linked_state_ids: ["ST_GHOST_ANGLE", "ST_GHOST_SUPPORT_COUNT", "ST_GHOST_STANDING"]
+    trigger_event_ids: ["EVT_GHOST_STOOD", "EVT_GHOST_PULSE"]
+    reuse_group: "GHOST_RIG_CORE"
+    deliverable_spec: "交付锚鬼资产（models/ghosts/anchor.glb 或 sprites/ghosts/anchor.png）。尺寸约 0.86x0.94x0.72m（低重心宽体），冷钢蓝（#8FA6C9）配冰白核心光（#C8DCFF）。造型需体现“需要两处支撑才能扶正”的厚重双锁扣/双臂卡槽特征（底座双侧受力结构），立正发波时中心巨型核心发出高能脉冲光效。预留 BodyPivot、HeadGlow、FootAnchor 挂点。"
+    acceptance_criteria:
+      - "[ART-003-AC1] 放置在 L1 龙门机架台面（Y=1.65m）上时，底脚完整落在 1.0x1.0m 机架面内不悬空、不遮挡下方顶升机穿孔。"
+      - "[ART-003-AC2] 与翘脚鬼相比具备明显重量级体量差异，立正发光与倾倒暗态对比鲜明。"
+
+  - req_id: "ART-004"
+    tree_path: "SYSTEMS/SYS-002"
+    title: "水平动力机关套件：顶足机关（pusher）与长撬机关（crank）"
+    linked_gdd_ref: "GDD-M02"
+    priority: "P0"
+    size_hint: "M"
+    linked_state_ids: ["ST_MECH_POWERED", "ST_MECH_SLOT_CRYSTAL"]
+    trigger_event_ids: ["EVT_MECH_PUSHED", "EVT_CRYSTAL_INSERTED"]
+    reuse_group: "MECH_BRASS_SET"
+    deliverable_spec: "交付水平动力机关（models/mechanisms/pusher.glb 与 crank.glb）。采用黄铜金属基座（#C9A06A，金属度 0.6~0.8）与青绿鬼晶插槽圈（#5BE0C0）。pusher 为单向短顶杆（+Z 伸出）；crank 为双格加长杠杆臂（+Z 延伸覆盖两格，可一杆同时顶推两只鬼）。必须内置标准挂点 RodPivot（沿 +Z 伸缩）、HeadAnchor、SlotAnchor（默认 (0,0.58,0) 供鬼晶吸附）及可选 idle/push/unpowered 动画。"
+    acceptance_criteria:
+      - "[ART-004-AC1] 鬼晶插入后自动精确吸附在 SlotAnchor 中央，不与底座或伸缩杆穿模。"
+      - "[ART-004-AC2] 俯视建造预览及实机运转时，pusher 与 crank 的 +Z 施力方向与长度差异一眼可辨，缺电/通电状态通过槽环亮度明确反馈。"
+
+  - req_id: "ART-005"
+    tree_path: "SYSTEMS/SYS-002"
+    title: "垂直动力机关：顶升机关（lifter）"
+    linked_gdd_ref: "GDD-M02"
+    priority: "P0"
+    size_hint: "S"
+    linked_state_ids: ["ST_MECH_POWERED", "ST_MECH_SLOT_CRYSTAL"]
+    trigger_event_ids: ["EVT_MECH_PUSHED", "EVT_CRYSTAL_INSERTED"]
+    reuse_group: "MECH_BRASS_SET"
+    deliverable_spec: "交付第三夜立体核心机关顶升机（models/mechanisms/lifter.glb）。暗黄铜底座（0.76x0.28x0.76m，#B4986A）+ 青绿顶升槽环（#64E8D2）+ 垂直中心液压/螺旋顶柱（RodPivot 沿 +Y 向上伸出至 1.65m，刚好穿透上层龙门机架格栅顶起 L1 鬼脚底）。需配 SlotAnchor 侧置或顶环挂点（避免被垂直顶柱遮死鬼晶）。"
+    acceptance_criteria:
+      - "[ART-005-AC1] 置于 L0 龙门机架正下方时，未通电高度 <= 0.65m 不碰机架，通电后 RodPivot 沿 +Y 顶升恰好触及 L1（Y=1.65m）鬼脚底。"
+      - "[ART-005-AC2] 俯视视角透过龙门机架格栅，以及按下 Z 键开启层切透视后，均可一眼识别其朝上顶升的机械结构与插槽内鬼晶。"
+
+  - req_id: "ART-006"
+    tree_path: "SYSTEMS/SYS-002"
+    title: "鬼能容器：鬼晶（crystal）"
+    linked_gdd_ref: "GDD-M02"
+    priority: "P0"
+    size_hint: "S"
+    linked_state_ids: ["ST_CRYSTAL_CHARGE", "ST_CRYSTAL_LOCATION"]
+    trigger_event_ids: ["EVT_CRYSTAL_HELD", "EVT_CRYSTAL_INSERTED", "EVT_BELT_DELIVERED"]
+    reuse_group: "CRYSTAL_CORE_SET"
+    deliverable_spec: "交付唯一鬼能容器资产（models/crystals/crystal.glb 或 sprites/crystals/crystal.png）。尺寸约 0.42x0.46x0.42m，采用八面/六棱半透晶壳（Shell）包裹高饱和青绿发光内核（Core，#4FE0C4）。程序将按当前电量 0..5 实时驱动 Core 的发光强度与缩放，空晶呈现灰暗半透空壳、满晶呈现明亮青绿核心。"
+    acceptance_criteria:
+      - "[ART-006-AC1] 鬼晶在地面、传送带表面、机关 SlotAnchor 三种位置状态下均无穿模，且尺寸足够醒目便于鼠标点选拖拽。"
+      - "[ART-006-AC2] 满晶（5/5）与空晶（0/5）在 1152x648 全局俯视下 0.5 秒内肉眼可分，绝不与地面暗钢混淆。"
+
+  - req_id: "ART-007"
+    tree_path: "SYSTEMS/SYS-003"
+    title: "单向轨道物流套件：传送带（belt）与垂直升降梯（elevator）"
+    linked_gdd_ref: "GDD-M03"
+    priority: "P0"
+    size_hint: "M"
+    linked_state_ids: ["ST_BELT_FACING", "ST_BELT_ITEM_COUNT"]
+    trigger_event_ids: ["EVT_BELT_DELIVERED"]
+    reuse_group: "LOGISTICS_RAIL_SET"
+    deliverable_spec: "交付轨道物流双件套（models/belts/belt.glb 与 elevator.glb）。belt 尺寸 0.96x0.16x0.96m（钢青 #6D7F96 + 冰青流向 V 形纹 #A8E6FF，TrackMesh 沿 +Z 流动，两侧低护栏保证相邻拼轨无缝衔接）；elevator 尺寸 0.92x1.65x0.92m（钢青立式镂空井道 #5A7490 + 青绿向上导轨光带 #74F0D8，底部进料、顶部出口严丝合缝对齐 Y=1.65m 的上层轨道）。"
+    acceptance_criteria:
+      - "[ART-007-AC1] 多格 belt 首尾相连或直角拐弯铺设时无明显接缝错位，流动箭头方向（+Z）在任意相机缩放下清晰可见。"
+      - "[ART-007-AC2] elevator 底部进料口与 L0 belt 平齐、顶部出料口与 L1 belt（Y=1.65m）平齐，单件面数 <= 800 tris。"
+
+  - req_id: "ART-008"
+    tree_path: "SYSTEMS/SYS-003"
+    title: "机械闭环核心：装卸臂（arm）"
+    linked_gdd_ref: "GDD-M03"
+    priority: "P0"
+    size_hint: "M"
+    linked_state_ids: ["ST_SWAPPER_FACING", "ST_SWAPPER_WORKING"]
+    trigger_event_ids: ["EVT_SWAPPER_WORKED"]
+    reuse_group: "LOGISTICS_RAIL_SET"
+    deliverable_spec: "交付装卸臂资产（models/swappers/arm.glb，永久替代已删除的搬运手）。尺寸约 0.72x1.05x0.72m，锻铜灰底座（#B0A08C）配可回转双关节机械臂（ArmPivot）与琥珀金抓爪灯（ClawGlow，#FFD88A）。造型必须在底座与接口处提供极强方向可读性：+Z 侧为青色满晶吸取口（对接带面），-Z 侧为琥珀色空晶吐出溜槽，侧面抓臂可摆动夹取相邻机关插槽。支持 idle/work 动画。"
+    acceptance_criteria:
+      - "[ART-008-AC1] 玩家旋转装卸臂（R 键）时，能凭借底座前后接口颜色与臂爪朝向在 1 秒内看懂“前（+Z）取满晶、后（-Z）吐空晶”。"
+      - "[ART-008-AC2] ArmPivot 摆动抓取并回位时流畅不穿模，ClawGlow 在执行换晶动作瞬间点亮反馈。"
+
+  - req_id: "ART-009"
+    tree_path: "SYSTEMS/SYS-004"
+    title: "Z 轴立体承重结构：龙门机架（gantry）"
+    linked_gdd_ref: "GDD-M04"
+    priority: "P0"
+    size_hint: "M"
+    linked_state_ids: ["ST_ACTIVE_LAYER", "ST_LAYER_SLICE_MODE"]
+    trigger_event_ids: ["EVT_BUILT", "EVT_REMOVED"]
+    reuse_group: "DECK_STEEL_SET"
+    deliverable_spec: "交付第三夜立体核心载体龙门机架（models/decks/gantry.glb）。总包围盒严格锁定 1.0x1.65x1.0m：四根细钢立柱立于四角 (±0.45, 0..1.65, ±0.45)，中心保留 0.80x1.50x0.80m 完整净空；顶部平台厚度 0.10m（Y=1.55~1.65m），顶面平齐 Y=1.65m，主体采用钢青色（#587892）细框配青绿边缘线（#6BE8D2），台面中央必须做成高透光率的工业钢格栅/镂空网格。预留 DeckRoot、PillarFrame、GrateTop 节点。"
+    acceptance_criteria:
+      - "[ART-009-AC1] L0 到 L2 连续叠加两层龙门机架时，四角立柱严丝合缝对齐，顶面高度精确等于 1.65m / 3.30m。"
+      - "[ART-009-AC2] 机架下方放置顶升机或传送带完全无穿模；俯视透过 GrateTop 可清晰看见地面热力图与下层发光部件，单体面数 <= 600 tris。"
+
+  - req_id: "ART-010"
+    tree_path: "SYSTEMS/SYS-005"
+    title: "外敌四型魅套件：普通魅（normal）、疾魅（fast）、甲魅（armored）、魅王（boss）"
+    linked_gdd_ref: "GDD-M05"
+    priority: "P0"
+    size_hint: "L"
+    linked_state_ids: ["ST_ENEMY_TYPE", "ST_ENEMY_HP_RATIO", "ST_ENEMY_STATE"]
+    trigger_event_ids: ["EVT_WAVE_STARTED", "EVT_ENEMY_KILLED", "EVT_ENEMY_BREACHED"]
+    reuse_group: "ENEMY_RIM_SET"
+    deliverable_spec: "交付全部 4 种外敌魅（models/enemies/normal.glb、fast.glb、armored.glb、boss.glb，或对应 sprites/）。统一采用深黑影质本体 + 高亮边缘光（Rim）风格，与冷青/黄铜友方阵营形成强烈阵营色区隔：normal（0.5x0.9x0.5m，绯红轮廓 #C73D6B，漂浮影怪）；fast（纤细前倾流线剪影，暖橙红轮廓 #FF7B54）；armored（厚重甲片方肩轮廓，暗铁灰配紫红缝隙光）；boss（魅王，按 1x 基准制作由程序 2.0x 放大，冠冕/重铠威压剪影配亮金红核心光，面数 2000~5000 tris）。均须预留 BodyPivot、HpAnchor（血条高度挂点）与 move/chew/hit 动画。"
+    acceptance_criteria:
+      - "[ART-010-AC1] 四种魅同时出现在脉冲清场线与行进红道上时，仅凭体型与边缘色即可在 0.5 秒内分辨普通/疾速/重甲/魅王。"
+      - "[ART-010-AC2] HpAnchor 高度使 3D 血条始终悬浮于头顶上方不遮脸，越界啃食机关时 chew 动画与受击 hit 反馈清晰。"
+
+  - req_id: "ART-011"
+    tree_path: "WORLD/W1_workshop/S1_arena"
+    title: "阴间工场环境基建：地面砖（floor_tile）、中央禁区祭坛（altar）、场边信标（pylon）"
+    linked_gdd_ref: "GDD-M06"
+    priority: "P1"
+    size_hint: "M"
+    linked_state_ids: ["ST_BREACH_COUNT", "ST_TERRITORY_BOUNDS"]
+    trigger_event_ids: ["EVT_ENEMY_BREACHED", "EVT_TERRITORY_EXPANDED"]
+    reuse_group: "ENV_WORKSHOP_SET"
+    deliverable_spec: "交付三类工场环境模块（models/environment/floor_tile.glb、altar.glb、pylon.glb）。floor_tile 为 1.0x1.0m 极暗哑光工业石板/铁板（#0B1016，粗糙度 0.75~0.85），边缘带极克制刻线，绝不干扰热力图；altar 适配半径 1.6m 中央禁区，以低矮石座 + 绯红警示刻痕构成（高 <= 0.45m，不挡中心视线）；pylon 为场边 2.8~4.0m 细长阴间工场路灯/标杆，营造第一人称漫游纵深感。"
+    acceptance_criteria:
+      - "[ART-011-AC1] floor_tile 无缝平铺 15x15 棋盘后，地面伤害热力图、金白清场线与发光红道行进箭头对比度不下降。"
+      - "[ART-011-AC2] altar 外沿与逻辑 center_radius（1.6m）严密贴合，pylon 置于场边不遮挡默认俯视镜头下的建造网格。"
+
+  - req_id: "ART-012"
+    tree_path: "WORLD/W1_workshop/S2_avatar"
+    title: "主角幽灵化身（player_ghost）"
+    linked_gdd_ref: "GDD-M06"
+    priority: "P2"
+    size_hint: "S"
+    linked_state_ids: ["ST_CAMERA_MODE", "ST_HELD_CRYSTAL"]
+    trigger_event_ids: ["EVT_CRYSTAL_HELD"]
+    reuse_group: "AVATAR_SET"
+    deliverable_spec: "交付主角幽灵模型（models/avatar/player_ghost.glb 或 sprites/avatar/player_ghost.png）。尺寸约 0.7x1.3x0.7m，面朝 +Z，采用柔和冷青半透幽灵披风与工场提灯/护目镜特征，区别于可建造的 5 只机械鬼。预留 BodyPivot 供漂浮呼吸动效使用；第一人称漫游视角下程序自动隐藏。"
+    acceptance_criteria:
+      - "[ART-012-AC1] 运行 --dev-art 自检识别且高度与 5 只鬼协调，与友方机械鬼、敌方魅三者在轮廓与明度上均有清晰区隔。"
+
+  - req_id: "ART-013"
+    tree_path: "SYSTEMS/SYS-007"
+    title: "底部建造栏 13 张精简蓝图卡透明图标套件"
+    linked_gdd_ref: "GDD-M07"
+    priority: "P0"
+    size_hint: "M"
+    linked_state_ids: ["ST_SELECTED_BLUEPRINT", "ST_UNLOCKED_BLUEPRINTS"]
+    trigger_event_ids: ["EVT_BUILT"]
+    reuse_group: "UI_BLUEPRINT_ICON_SET"
+    deliverable_spec: "交付全部 13 张核心蓝图透明 PNG 图标至 Assets/Art/ui/icons/<id>.png（严格对应：waver、relay、hammer、pendulum、anchor、pusher、crank、lifter、gantry、belt、elevator、arm、crystal）。统一规格 128x128 px、32 位透明通道、紧凑裁切、等粗线稿 + 阵营色点缀（鬼冰蓝/淡紫、机关黄铜、机架与轨道钢青、鬼晶青绿），确保在 1152x648 下 78px 窄蓝图卡内以约 24x24~32x32 渲染时依然锐利可辨。"
+    acceptance_criteria:
+      - "[ART-013-AC1] 13 个 PNG 文件名与 Data/content.json 的 13 个 id 100% 一一匹配，--dev-art 自检显示 UI 图标: 13/13。"
+      - "[ART-013-AC2] 13 张图标无白边黑边脏像素，在 1152x648 第三夜全部 13 卡同屏无滚动栏中缩略辨识度清晰。"
+
+  - req_id: "ART-014"
+    tree_path: "WORLD/W0_title/S0_splash"
+    title: "极简首页主视觉背景图（title_bg）"
+    linked_gdd_ref: "GDD-M07"
+    priority: "P1"
+    size_hint: "S"
+    linked_state_ids: ["ST_UI_SCREEN"]
+    trigger_event_ids: ["EVT_RUN_CLEARED"]
+    reuse_group: "UI_SPLASH_SET"
+    deliverable_spec: "交付首页主视觉背景图至 Assets/Art/ui/backdrop/title_bg.png。分辨率 1920x1080（16:9，按 1152x648 安全区构图）。画面主体描绘深蓝黑阴间立体工场中正在运转的青绿鬼晶轨道、黄铜顶足机关与隐约立正发光的机械鬼群，构图上需保证中央偏左（标题《鬼工厂》与三枚入口按钮落位区）及右上角（独立矢量音效图标位）留有干净暗部负空间，保证白色/青绿 UI 文本高对比可读。"
+    acceptance_criteria:
+      - "[ART-014-AC1] 放入 Assets/Art/ui/backdrop/title_bg.png 后首页自动热加载生效，1152x648 与 1280x720 视口下居中裁切无关键主体丢失。"
+      - "[ART-014-AC2] 标题《鬼工厂》放大主字、开始守夜/选夜/退出三按钮及右上角音效图标在背景图上对比度 >= 4.5:1，无视觉杂乱。"

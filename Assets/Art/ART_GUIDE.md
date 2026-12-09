@@ -1,6 +1,7 @@
 # 《鬼工厂》美术资产规范与零代码接入指南
 
 > 给即将加入的美术同学：本作已打通 **零代码美术热替换管线（`ArtRegistry` + `Data/art.json`）**。
+> 完整排期与分项验收表请同步查阅 `docs/美术需求表_鬼工厂.md`（与多 Agent 机读源 `docs/art_requirements.yaml`）。
 > 你只需要按本手册的尺寸、朝向与文件名导出资产放入 `Assets/Art/`，运行游戏（或 `--dev-art` 陈列室）即可立刻看到实机效果，**不需要找程序改代码**。
 
 ---
@@ -65,25 +66,27 @@
 ### 3.4 传送带 / 升降梯 / 搬运装置 / 鬼晶 / 魅
 | 类别 | 文件位置与 ID 清单 | 尺寸建议（宽 × 高 × 深） | 可选挂点 |
 |---|---|---|---|
-| **传送带** | `models/belts/`: `belt`, `express` | `0.96 × 0.16 × 0.96 m`（前进方向 `+Z`） | `TrackMesh`, `AnimationPlayer(run)` |
+| **传送带** | `models/belts/belt.glb` | `0.96 × 0.16 × 0.96 m`（前进方向 `+Z`） | `TrackMesh`, `AnimationPlayer(run)` |
 | **升降梯** | `models/belts/elevator.glb` | `0.92 × 1.65 × 0.92 m`（底部进料、顶部出料至 `Y = 1.65`） | `AnimationPlayer(run)` |
-| **搬运装置** | `models/swappers/`: `hand`, `arm` | `0.72 × 1.05 × 0.72 m`（`arm` 的 `+Z` 是来料侧、`-Z` 是吐空侧） | `ArmPivot`, `ClawGlow` |
-| **鬼晶** | `models/crystals/`: `crystal`, `cell` | `0.42 × 0.46 × 0.42 m`（中心原点或底部原点皆可） | `Shell`, `Core` |
+| **装卸臂** | `models/swappers/arm.glb` | `0.72 × 1.05 × 0.72 m`（`+Z` 青色来料取满晶、`-Z` 琥珀色吐空晶） | `ArmPivot`, `ClawGlow` |
+| **鬼晶** | `models/crystals/crystal.glb` | `0.42 × 0.46 × 0.42 m`（中心原点或底部原点皆可） | `Shell`, `Core` |
 | **魅（外敌）** | `models/enemies/`: `normal`, `fast`, `armored`, `boss` | 普通 `0.5 × 0.9 × 0.5 m`；魅王可按 1× 做，程序会自动放大 `2.0×` | `HpAnchor`（血条高度）, `AnimationPlayer(move/chew/hit)` |
 | **主角幽灵** | `models/avatar/player_ghost.glb` | `0.7 × 1.3 × 0.7 m`（面朝 `+Z`） | `BodyPivot` |
-| **环境件** | `models/environment/`: `altar`, `pylon` | `altar` 半径约 `1.6 m`；`pylon` 高 `2.8–4.0 m` | — |
+| **环境件** | `models/environment/`: `floor_tile`, `altar`, `pylon` | `floor_tile` `1×1 m`；`altar` 半径约 `1.6 m`；`pylon` 高 `2.8–4.0 m` | — |
 
 ---
 
-## 4. 全部 24 个可建造实体 ID 速查表
+## 4. 全部 13 个核心可建造实体 ID 速查表（v17.0 精简版）
 
-- **鬼（10）**：`waver`（翘脚鬼）、`swing`（快拍摆臂）、`lantern`（提灯鬼）、`hum`（低鸣鬼）、`toll`（守夜钟）、`relay`（接力鬼）、`anchor`（锚鬼）、`hammer`（锤鬼）、`prop`（撑鬼）、`pendulum`（摆锤鬼）
-- **机关（6）**：`pusher`（顶足机关）、`crank`（长撬机关）、`lifter`（顶升机关 · Z 轴）、`tuner`（节拍机关）、`amp`（共鸣腔）、`reach`（传声筒）
+> v17.0 已永久裁撤搬运手（`hand`）及 10 项冗余变体，全游戏锁定为 **13 张核心机械蓝图 + 4 种魅 + 3 环境件 + 1 主角幽灵 = 21 个视觉槽位**：
+
+- **鬼（5）**：`waver`（翘脚鬼）、`relay`（接力鬼）、`hammer`（锤鬼）、`pendulum`（摆锤鬼）、`anchor`（锚鬼）
+- **动力机关（3）**：`pusher`（顶足机关）、`crank`（长撬机关）、`lifter`（顶升机关 · Z 轴）
 - **立体结构（1）**：`gantry`（龙门机架 · Z 轴）
-- **物流（5）**：`belt`（传送带）、`express`（快带）、`elevator`（升降梯 · Z 轴）、`arm`（装卸臂）、`hand`（搬运手）
-- **鬼晶（2）**：`crystal`（鬼晶）、`cell`（引信匣）
+- **轨道物流（3）**：`belt`（传送带）、`elevator`（升降梯 · Z 轴）、`arm`（装卸臂）
+- **鬼晶（1）**：`crystal`（鬼晶）
 
-> **UI 图标替换**：为上述任意 ID 在 `Assets/Art/ui/icons/<id>.png` 放入透明背景图标（推荐 `128×128 px`），底部蓝图卡会自动替换矢量剪影！
+> **UI 图标替换**：为上述全部 13 个 ID 在 `Assets/Art/ui/icons/<id>.png` 放入 32 位透明背景图标（`128×128 px`，紧凑裁切无白边），底部蓝图卡会自动替换矢量剪影！
 
 ---
 
