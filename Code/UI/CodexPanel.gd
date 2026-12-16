@@ -1,7 +1,7 @@
 class_name CodexPanel
 extends Control
 ## 工场手记（图鉴与规律发现录）：纯 UI 表现层，数据全部来自 GameData 与 Codex。
-## 四个页签：发现录（8 条物理规律）/ 怪机器（10 种鬼）/ 机关与物流 / 外敌·魅。
+## 四个页签：发现录（6 条物理规律）/ 怪机器（5 种鬼）/ 机关与物流 / 外敌·魅。
 
 signal Closed
 
@@ -26,10 +26,21 @@ func Setup(codex_ref: Codex, bold_font: Font) -> void:
 func Open(tab: String = "") -> void:
 	if not tab.is_empty():
 		_active_tab = tab
+	_fit_panel_to_viewport()
 	visible = true
 	Refresh()
 	if _panel != null:
 		UiMotion.PopIn(_panel, 0.22, 0.93, 12.0)
+
+
+func _fit_panel_to_viewport() -> void:
+	if _panel == null:
+		return
+	var vp := get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1150, 647)
+	var pw := minf(900.0, maxf(540.0, vp.x - 48.0))
+	var ph := minf(580.0, maxf(380.0, vp.y - 44.0))
+	_panel.custom_minimum_size = Vector2(pw, ph)
+	_panel.size = Vector2(pw, ph)
 
 
 func Close() -> void:
@@ -64,18 +75,17 @@ func _build() -> void:
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(dim)
 
+	var wrap := CenterContainer.new()
+	wrap.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(wrap)
+
 	var panel := PanelContainer.new()
 	_panel = panel
 	panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	panel.anchor_left = 0.5
-	panel.anchor_top = 0.5
-	panel.anchor_right = 0.5
-	panel.anchor_bottom = 0.5
-	panel.offset_left = -460
-	panel.offset_top = -340
-	panel.offset_right = 460
-	panel.offset_bottom = 340
-	add_child(panel)
+	panel.custom_minimum_size = Vector2(880, 560)
+	wrap.add_child(panel)
+	resized.connect(_fit_panel_to_viewport)
 
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 10)

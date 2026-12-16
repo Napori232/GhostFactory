@@ -66,7 +66,34 @@ func _build(sim: Sim) -> void:
 		_art_anim = art.get("anim") as AnimationPlayer
 		_art_glow_mats = art.get("glow_mats", [])
 		_art_sprite = art.get("sprite") as Sprite3D
-		if not boss:
+		ArtRegistry.PlayAnim(_art_anim, "move")
+		if boss:
+			_boss_crown = Node3D.new()
+			_boss_crown.position = Vector3(0, 1.02, 0)
+			add_child(_boss_crown)
+			var crown := MeshInstance3D.new()
+			var torus := TorusMesh.new()
+			torus.inner_radius = 0.27
+			torus.outer_radius = 0.35
+			torus.rings = 28
+			torus.ring_segments = 8
+			crown.mesh = torus
+			crown.rotation.x = PI * 0.5
+			crown.material_override = Palette.Glow(Color(1.0, 0.80, 0.35), 2.5)
+			_boss_crown.add_child(crown)
+
+			var aura := MeshInstance3D.new()
+			var at := TorusMesh.new()
+			at.inner_radius = 0.46
+			at.outer_radius = 0.54
+			at.rings = 28
+			at.ring_segments = 6
+			aura.mesh = at
+			aura.rotation.x = PI * 0.5
+			aura.position = Vector3(0, 0.04, 0)
+			aura.material_override = Palette.Additive(Color(1.0, 0.55, 0.25), 0.45)
+			add_child(aura)
+		else:
 			_build_hp_bar()
 			var hp_anchor := art.get("sockets", {}).get("HpAnchor") as Node3D
 			if hp_anchor != null and _hp_root != null:
@@ -259,7 +286,7 @@ func Sync(sim: Sim, now: float, dt: float) -> void:
 		_body_mat.albedo_color = dmg_col.lerp(Color(0.95, 0.90, 0.75), flash * 0.6)
 		_body_mat.emission_energy_multiplier = _base_emission + (1.0 - hp) * 1.1 + flash * 1.8
 	for gm in _art_glow_mats:
-		(gm as StandardMaterial3D).emission_energy_multiplier = 0.4 + (1.0 - hp) * 1.2 + flash * 2.0
+		(gm as StandardMaterial3D).emission_energy_multiplier = 0.18 + (1.0 - hp) * 1.15 + flash * 1.9
 	if _art_sprite != null:
 		_art_sprite.modulate = Color.WHITE.lerp(Color(1.0, 0.45, 0.50), (1.0 - hp) * 0.45).lerp(Color(1.0, 0.98, 0.85), flash * 0.75)
 	if _art_anim != null:

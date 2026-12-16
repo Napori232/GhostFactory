@@ -38,6 +38,164 @@
     "avatar": { "model_dir": "models/avatar/", "sprite_dir": "sprites/avatar/", "default_height": 1.25 }
   },
   "overrides": {
-    "_example_comment": "如需对单个资产微调缩放/偏移/旋转，添加如 \"ghost/waver\": { \"scale\": [1.0, 1.0, 1.0], \"offset\": [0.0, 0.0, 0.0], \"rotation_deg\": [0.0, 0.0, 0.0], \"billboard_height\": 1.15 }"
+    "_example_comment": "Tier A（10 件）+ 主角幽灵已接入同源 Kenney CC0 低模，并在此统一暗底哑光材质、尺度、朝向与骨骼动画映射。",
+    "belt/belt": {
+      "scale": [0.96, 0.38, 0.96],
+      "offset": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "material": {
+        "mode": "tint",
+        "tint": "#49657d",
+        "roughness": 0.84,
+        "metallic": 0.28,
+        "cast_shadow": false
+      }
+    },
+    "swapper/arm": {
+      "scale": [0.46, 0.40, 0.46],
+      "offset": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "material": {
+        "mode": "tint",
+        "tint": "#92b0bf",
+        "roughness": 0.74,
+        "metallic": 0.45
+      }
+    },
+    "crystal/crystal": {
+      "scale": [1.22, 1.22, 1.22],
+      "offset": [0.0, -0.18, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "material": {
+        "mode": "crystal",
+        "albedo": "#4fe0c4",
+        "alpha": 0.86,
+        "roughness": 0.26,
+        "metallic": 0.12,
+        "emission": "#6ef5dc",
+        "emission_energy": 1.2,
+        "glow_target": true,
+        "cast_shadow": false
+      }
+    },
+    "environment/floor_tile": {
+      "scale": [1.0, 0.14, 1.0],
+      "offset": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "material": {
+        "mode": "tint",
+        "tint": "#17222e",
+        "roughness": 0.90,
+        "metallic": 0.15,
+        "cast_shadow": false
+      }
+    },
+    "environment/altar": {
+      "scale": [0.92, 0.56, 0.92],
+      "offset": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "material": {
+        "mode": "tint",
+        "tint": "#2c3645",
+        "roughness": 0.88,
+        "metallic": 0.18,
+        "rim_color": "#c73d6b",
+        "rim": 0.55,
+        "cast_shadow": false
+      }
+    },
+    "environment/pylon": {
+      "scale": [2.25, 2.25, 2.25],
+      "offset": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "material": {
+        "mode": "tint",
+        "tint": "#26384a",
+        "roughness": 0.82,
+        "metallic": 0.35,
+        "cast_shadow": false
+      }
+    },
+    "enemy/normal": {
+      "scale": [1.18, 1.18, 1.18],
+      "offset": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "anim_map": { "move": "walk", "chew": "attack-melee-right" },
+      "material": {
+        "mode": "override",
+        "albedo": "#120919",
+        "roughness": 0.86,
+        "metallic": 0.08,
+        "rim_color": "#e03d6f",
+        "rim": 1.35,
+        "emission_energy": 0.20,
+        "glow_target": true
+      }
+    },
+    "enemy/fast": {
+      "scale": [1.05, 1.08, 1.05],
+      "offset": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "anim_map": { "move": "sprint", "chew": "attack-melee-right" },
+      "material": {
+        "mode": "override",
+        "albedo": "#1a0d12",
+        "roughness": 0.84,
+        "metallic": 0.08,
+        "rim_color": "#ff6a38",
+        "rim": 1.45,
+        "emission_energy": 0.24,
+        "glow_target": true
+      }
+    },
+    "enemy/armored": {
+      "scale": [1.28, 1.22, 1.28],
+      "offset": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "anim_map": { "move": "walk", "chew": "attack-melee-right" },
+      "material": {
+        "mode": "override",
+        "albedo": "#181924",
+        "roughness": 0.58,
+        "metallic": 0.58,
+        "rim_color": "#e8983e",
+        "rim": 1.40,
+        "emission_energy": 0.22,
+        "glow_target": true
+      }
+    },
+    "enemy/boss": {
+      "scale": [1.22, 1.24, 1.22],
+      "offset": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "anim_map": { "move": "walk", "chew": "attack-melee-right" },
+      "material": {
+        "mode": "override",
+        "albedo": "#100816",
+        "roughness": 0.62,
+        "metallic": 0.45,
+        "rim_color": "#ffbe45",
+        "rim": 1.60,
+        "emission_energy": 0.26,
+        "glow_target": true
+      }
+    },
+    "avatar/player_ghost": {
+      "scale": [1.52, 1.52, 1.52],
+      "offset": [0.0, 0.06, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "anim_map": { "idle": "idle", "move": "walk" },
+      "material": {
+        "mode": "override",
+        "albedo": "#68cfe0",
+        "alpha": 0.88,
+        "roughness": 0.72,
+        "metallic": 0.05,
+        "rim_color": "#8ff7eb",
+        "rim": 1.15,
+        "emission_energy": 0.55,
+        "cast_shadow": false
+      }
+    }
   }
 }

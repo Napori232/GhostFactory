@@ -7,10 +7,18 @@ extends RefCounted
 ##   - 速度：压到中央更快，留给玩家的反应时间更少。
 ## 这是一个给玩家做预算/取舍的估算，不是伤害公式。
 
+## 单个刷怪组在越界压力 bonus 下的实际数量（Boss 绝不因越界翻倍）。
+static func GroupCount(grp: Dictionary, bonus: int = 0) -> int:
+	var base := maxi(1, int(grp.get("count", 1)))
+	if bool(grp.get("boss", false)):
+		return base
+	return base + maxi(0, bonus)
+
+
 static func Count(wave: Dictionary, bonus: int = 0) -> int:
 	var total := 0
 	for grp in wave.get("groups", []):
-		total += maxi(1, int(grp.get("count", 1))) + maxi(0, bonus)
+		total += GroupCount(grp, bonus)
 	return total
 
 
@@ -18,14 +26,14 @@ static func ArmoredCount(wave: Dictionary, bonus: int = 0) -> int:
 	var total := 0
 	for grp in wave.get("groups", []):
 		if float(grp.get("armor", 1.0)) < 0.8:
-			total += maxi(1, int(grp.get("count", 1))) + maxi(0, bonus)
+			total += GroupCount(grp, bonus)
 	return total
 
 
 static func Threat(wave: Dictionary, bonus: int = 0) -> float:
 	var eff := 0.0
 	for grp in wave.get("groups", []):
-		var count := maxi(1, int(grp.get("count", 1))) + maxi(0, bonus)
+		var count := GroupCount(grp, bonus)
 		var hp := float(grp.get("hp", 50.0))
 		var armor := clampf(float(grp.get("armor", 1.0)), 0.05, 1.0)
 		var speed := float(grp.get("speed", 0.5))

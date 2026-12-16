@@ -16,6 +16,7 @@ var _is_elevator: bool = false
 var _layer_h: float = 1.65
 var _art_anim: AnimationPlayer
 var _art_glow_mats: Array = []
+var _slat_y: float = 0.115
 
 
 func Bind(sim: Sim, belt_id: int) -> void:
@@ -40,10 +41,15 @@ func _build(b: SimBelt) -> void:
 		_art_anim = art.get("anim") as AnimationPlayer
 		_art_glow_mats = art.get("glow_mats", [])
 		ArtRegistry.PlayAnim(_art_anim, "run")
+		if not _is_elevator:
+			_slat_mat = Palette.Glow(stripe_color, 0.25)
+			_slat_y = 0.165
+			_build_chevrons()
 		return
 
 	_base_mat = Palette.Solid(base_color.darkened(0.35), 0.35, 0.7)
 	_slat_mat = Palette.Glow(stripe_color, 0.15)
+	_slat_y = 0.115
 
 	if _is_elevator:
 		_build_elevator(base_color)
@@ -68,17 +74,22 @@ func _build(b: SimBelt) -> void:
 		rail.position = Vector3(0.45 * side, 0.12, 0)
 		add_child(rail)
 
+	_build_chevrons()
+
+
+func _build_chevrons() -> void:
 	# 滚动方向箭头（V 形人字标沿 +Z 推进，任意视角一眼辨认传送带流向）
 	var wing_mesh := BoxMesh.new()
-	wing_mesh.size = Vector3(0.36, 0.045, 0.08)
+	wing_mesh.size = Vector3(0.32, 0.036, 0.07)
 	for i in _count:
 		var chevron := Node3D.new()
 		for side in [-1.0, 1.0]:
 			var wing := MeshInstance3D.new()
 			wing.mesh = wing_mesh
 			wing.material_override = _slat_mat
-			wing.position = Vector3(0.13 * side, 0.0, -0.07)
+			wing.position = Vector3(0.12 * side, 0.0, -0.06)
 			wing.rotation.y = 0.64 * side
+			wing.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			chevron.add_child(wing)
 		add_child(chevron)
 		_slats.append(chevron)
@@ -153,7 +164,7 @@ func Sync(sim: Sim, now: float, dt: float) -> void:
 		for i in _slats.size():
 			var t := fmod(float(i) / float(_slats.size()) + _offset, 1.0)
 			var slat: Node3D = _slats[i]
-			slat.position = Vector3(0, 0.115, -span * 0.5 + span * t)
+			slat.position = Vector3(0, _slat_y, -span * 0.5 + span * t)
 
 	var loaded := not b.items.is_empty()
 	var pulse := 0.35 if _is_elevator else 0.28

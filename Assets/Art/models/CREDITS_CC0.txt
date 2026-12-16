@@ -1,0 +1,19 @@
+# 《鬼工厂》3D 模型开源版权声明（CC0 1.0 Public Domain）
+
+以下位于 `Assets/Art/models/` 的 11 个基础 3D 模型来源于 **Kenney**（https://kenney.nl/）公开发布的 **CC0 1.0 Universal（公有领域）** 资产套件，已内嵌色卡贴图并按本作 `Data/art.json` 统一暗底哑光低模材质规范与尺寸朝向（`1 格 = 1.0 m`，`+Z` 朝前，`+Y` 向上）：
+
+| 落盘路径 | 原始 CC0 套件与文件名 | 用途 |
+|---|---|---|
+| `belts/belt.glb` | Kenney Factory / Conveyor Kit (`conveyor-stripe-sides.glb`) | 传送带 |
+| `swappers/arm.glb` | Kenney Factory / Conveyor Kit (`robot-arm-a.glb`) | 装卸臂（含 `ArmPivot` / `ClawGlow` 挂点） |
+| `crystals/crystal.glb` | Kenney Platformer Kit (`jewel.glb`) | 鬼晶 |
+| `environment/floor_tile.glb` | Kenney Space Station Kit (`floor-panel.glb`) | 工场暗钢地砖 |
+| `environment/altar.glb` | Kenney Graveyard Kit (`altar-stone.glb`) | 中央保护区底座 |
+| `environment/pylon.glb` | Kenney Graveyard Kit (`lightpost-single.glb`) | 工场外围灯柱 |
+| `enemies/normal.glb` | Kenney Graveyard Kit (`character-zombie.glb`) | 普通魅（含骨骼动画） |
+| `enemies/fast.glb` | Kenney Graveyard Kit (`character-skeleton.glb`) | 疾魅（含骨骼动画） |
+| `enemies/armored.glb` | Kenney Graveyard Kit (`character-keeper.glb`) | 甲魅（含骨骼动画） |
+| `enemies/boss.glb` | Kenney Graveyard Kit (`character-vampire.glb`) | 魅王（含骨骼动画） |
+| `avatar/player_ghost.glb` | Kenney Graveyard Kit (`character-ghost.glb`) | 主角幽灵（含骨骼动画） |
+
+License: Creative Commons CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)

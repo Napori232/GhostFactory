@@ -982,8 +982,6 @@ func RefillLabCrystals() -> Dictionary:
 			c.charge = c.capacity
 			events.CrystalChanged.emit(c.id, c.charge)
 			refilled += 1
-			if refilled >= 3:
-				break
 	events.LabRefilled.emit()
 	_refresh_after_change()
 	return {"ok": true, "reason": "", "refilled": refilled}
@@ -1224,8 +1222,8 @@ func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int
 				var hr := float(def.get("head_radius", 0.22))
 				out["radius"] = reach
 				out["min_reach"] = min_r
-				var foot_hits: Array = []
-				var body_hits: Array = []
+				var foot_good: Array = []
+				var body_good: Array = []
 				var head := base + dir * reach
 				var seg_a := base + dir * maxf(0.0, min_r)
 				var seg_b := base + dir * maxf(min_r + 0.05, reach)
@@ -1237,17 +1235,27 @@ func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int
 					var d_body := head.distance_to(g2.BodyWorld()) if eff == "push" else _seg_dist(g2.BodyWorld(), seg_a, seg_b)
 					if d_foot <= g2.foot_radius + hr:
 						var gname := String(g2.def.get("name", "鬼"))
-						foot_hits.append(gname)
-						targets2.append({"cell": g2.cell, "layer": g2.layer, "role": "foot", "good": true, "label": "顶脚「%s」" % gname})
+						if g2.IsTopple():
+							targets2.append({"cell": g2.cell, "layer": g2.layer, "role": "foot", "good": false, "label": "顶脚不发锤「%s」（需从背后推倒！）" % gname})
+						elif g2.IsOscillate():
+							targets2.append({"cell": g2.cell, "layer": g2.layer, "role": "foot", "good": false, "label": "慢推不动「%s」（需锤鬼重砸！）" % gname})
+						else:
+							foot_good.append(gname)
+							targets2.append({"cell": g2.cell, "layer": g2.layer, "role": "foot", "good": true, "label": "顶脚「%s」" % gname})
 					elif d_body <= g2.body_radius + hr:
 						var gname2 := String(g2.def.get("name", "鬼"))
-						body_hits.append(gname2)
-						# 对锤鬼来说推身正是正确用法！
-						var is_hammer := g2.IsTopple()
-						targets2.append({"cell": g2.cell, "layer": g2.layer, "role": "body", "good": is_hammer, "label": ("推倒发锤「%s」" if is_hammer else "推身会倒「%s」") % gname2})
-				if not foot_hits.is_empty():
-					out["summary"] = "顶住脚 ✓：" + "、".join(foot_hits)
-				elif not body_hits.is_empty():
+						if g2.IsTopple():
+							body_good.append(gname2)
+							targets2.append({"cell": g2.cell, "layer": g2.layer, "role": "body", "good": true, "label": "推倒发锤「%s」" % gname2})
+						elif g2.IsOscillate():
+							targets2.append({"cell": g2.cell, "layer": g2.layer, "role": "body", "good": false, "label": "慢推不动「%s」（需锤鬼重砸！）" % gname2})
+						else:
+							targets2.append({"cell": g2.cell, "layer": g2.layer, "role": "body", "good": false, "label": "推身会倒「%s」（应改顶翘脚）" % gname2})
+				if not foot_good.is_empty():
+					out["summary"] = "顶住脚 ✓：" + "、".join(foot_good)
+				elif not body_good.is_empty():
+					out["summary"] = "推背发锤 ✓：" + "、".join(body_good)
+				elif not targets2.is_empty():
 					out["summary"] = String(targets2[0]["label"])
 				else:
 					out["summary"] = "未顶到同层鬼（按 R 旋转朝向）"
@@ -1266,6 +1274,8 @@ func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int
 		KIND_SWAPPER:
 			var sr := float(def.get("service_radius", 1.7))
 			var cr := float(def.get("crystal_radius", 2.6))
+			var br := float(def.get("belt_radius", 2.2))
+			var drain_v := float(def.get("drain", 1.0))
 			out["radius"] = sr
 			out["secondary_radius"] = cr
 			var mechs_in := 0
@@ -1275,9 +1285,34 @@ func PreviewPlacement(kind: String, type_id: String, cell: Vector2i, facing: int
 				if absi(m2.layer - target_layer) <= 1 and _dist3(base, target_layer, m2.base, m2.layer) <= sr + 0.001:
 					mechs_in += 1
 					targets3.append({"cell": m2.cell, "layer": m2.layer, "role": "service", "good": true, "label": String(m2.def.get("name", "机关"))})
+			var front_belt := false
+			var back_belt := false
+			for bid in belts:
+				var b2: SimBelt = belts[bid]
+				if absi(b2.layer - target_layer) > 1 or _dist3(b2.base, b2.layer, base, target_layer) > br + 0.001:
+					continue
+				var off2 := b2.base - base
+				if off2.length_squared() < 0.0001:
+					continue
+				var side := off2.normalized().dot(dir)
+				if side >= 0.3:
+					front_belt = true
+				elif side <= -0.3:
+					back_belt = true
 			out["targets"] = targets3
+			out["mechs_in"] = mechs_in
+			out["front_belt"] = front_belt
+			out["back_belt"] = back_belt
+			out["drain"] = drain_v
 			if String(def.get("source", "ground")) == "belt":
-				out["summary"] = "跨层照看 %d 台机关 · 正前吃料 / 背后吐空（R 旋转）" % mechs_in
+				if mechs_in == 0:
+					out["summary"] = "照看 0 台机关 · 正前吃料/背后吐空（换料耗 %.0f 能 · R 旋转）" % drain_v
+				elif not front_belt:
+					out["summary"] = "照看 %d 台机关 · 缺正前方来料带！（R 旋转 · 换料耗 %.0f 能）" % [mechs_in, drain_v]
+				elif not back_belt:
+					out["summary"] = "照看 %d 台机关 · 前带已接 ✓ / 背后无带将吐落空地（耗 %.0f 能）" % [mechs_in, drain_v]
+				else:
+					out["summary"] = "照看 %d 台机关 · 前吃后吐已连通 ✓（换料耗 %.0f 能）" % [mechs_in, drain_v]
 			else:
 				out["summary"] = "跨层照看 %d 台机关（半径 %.1f）" % [mechs_in, sr]
 
@@ -1787,6 +1822,7 @@ func _recount_outlaws() -> void:
 			var dcell := Vector2i(dk_key.x, dk_key.y)
 			if grid.InBuildArea(dcell):
 				continue
+			outlaw_count += 1
 			if not seen.has(dcell):
 				seen[dcell] = true
 				outlaw_cells.append(dcell)
@@ -2552,21 +2588,47 @@ func _enemy_outlaw_target(e: SimEnemy) -> Vector2i:
 	return best
 
 
-## 拆掉一处越界造物（优先拆该列最高层的造物或空机架，保持承重不变量），魅也被这次啃食耗尽。
+## 拆掉一处越界造物（优先拆该列最高层的造物，跳过非越界鬼晶；否则安全移开台上鬼晶并拆空机架），魅也被这次啃食耗尽。
 func _raze_outlaw(cell: Vector2i, e: SimEnemy) -> void:
 	var kind := ""
-	var top_ent := TopEntityLayer(cell)
-	if top_ent >= 0:
-		var entry := _get_cell(cell, top_ent)
-		kind = String(entry.get("kind", ""))
-		_remove_entity(cell, 0.0, top_ent)
+	var target_layer := -1
+	for l in range(grid.max_layers - 1, -1, -1):
+		if _has_cell(cell, l):
+			var ek := String(_get_cell(cell, l).get("kind", ""))
+			if _is_structure(ek):
+				target_layer = l
+				kind = ek
+				break
+	if target_layer >= 0:
+		var rm := _remove_entity(cell, 0.0, target_layer)
+		if not bool(rm.get("ok", false)):
+			return
 	else:
 		var top_dk := TopSupportLayer(cell)
-		if top_dk >= 1:
-			kind = KIND_DECK
-			RemoveDeckAt(cell, top_dk, 0.0)
-		else:
+		if top_dk < 1:
 			return
+		# 若顶层空机架上放着非越界鬼晶，先安全挪到下层或邻近空地，绝不把鬼晶当建筑啃掉
+		if _has_cell(cell, top_dk) and String(_get_cell(cell, top_dk).get("kind", "")) == KIND_CRYSTAL:
+			var cid := int(_get_cell(cell, top_dk).get("id", -1))
+			var cr: SimCrystal = crystals.get(cid)
+			if cr != null:
+				var fall_l := top_dk - 1
+				var dst := Vector2i(-1, -1)
+				if not _has_cell(cell, fall_l) and HasFloorSupport(cell, fall_l):
+					dst = cell
+				else:
+					dst = _free_ground_near(grid.CellToWorld(cell), 2.5, fall_l)
+					if dst.x < 0 and fall_l > 0:
+						fall_l = 0
+						dst = _free_ground_near(grid.CellToWorld(cell), 2.5, 0)
+				if dst.x < 0:
+					return
+				_erase_cell(cell, top_dk)
+				_drop_crystal_at(cr, dst, fall_l)
+		var rdk := RemoveDeckAt(cell, top_dk, 0.0)
+		if not bool(rdk.get("ok", false)):
+			return
+		kind = KIND_DECK
 	stats["outlaw_lost"] = int(stats.get("outlaw_lost", 0)) + 1
 	events.OutlawRazed.emit(cell, kind)
 	# 啃食者同归于尽：每个越界造物最多换掉一只魅。
@@ -2738,42 +2800,43 @@ func _update_hint(force: bool) -> void:
 	events.HintChanged.emit(CurrentHintText())
 
 
-func _current_hint_key() -> String:
-	if IsLabPrep() and waves.next_index == 0:
-		for rule in level.get("hints", []):
-			if String(rule.get("when", "")) == "lab_prep":
-				return "lab_prep"
-	if mechanisms.is_empty():
-		return "no_mechanism"
-	var any_power := false
+func _has_hint_key(k: String) -> bool:
+	for rule in level.get("hints", []):
+		if String(rule.get("when", "")) == k:
+			return true
+	return false
+
+
+func _any_mechanism_powered() -> bool:
 	for id in mechanisms:
 		var m: SimMechanism = mechanisms[id]
 		if m.crystal_id >= 0:
 			var c: SimCrystal = crystals.get(m.crystal_id)
 			if c != null and c.charge >= 1.0:
-				any_power = true
-				break
-	if not any_power:
-		for id in crystals:
-			var c2: SimCrystal = crystals[id]
-			if c2.IsInField() and c2.charge >= 1.0:
-				any_power = true
-				break
-	if not any_power:
+				return true
+	return false
+
+
+func _current_hint_key() -> String:
+	if IsLabPrep() and waves.next_index == 0 and int(stats.get("built", 0)) == 0 and not _any_mechanism_powered() and _has_hint_key("lab_prep"):
+		return "lab_prep"
+	if mechanisms.is_empty():
+		return "no_mechanism"
+	if not _any_mechanism_powered():
 		return "no_power"
-	if allow_outlaw:
-		if outlaw_count > 0:
-			return "outlaw"
-		if time > 45.0 and belts.is_empty():
-			return "no_belt"
-		if time > 45.0 and not belts.is_empty() and not _has_swapper_type("arm"):
-			return "no_arm"
-	if _has_unlocked_link() and not _has_link_ghost():
+	if allow_outlaw and outlaw_count > 0 and _has_hint_key("outlaw"):
+		return "outlaw"
+	if _has_unlocked_link() and int(stats.get("strikes", 0)) == 0 and _has_hint_key("link_available"):
 		return "link_available"
-	if ghosts.size() >= 2 and resonance_charge > 0.01 and resonance_charge < 0.999:
+	if economy.IsUnlocked("belt") and belts.is_empty() and (mechanisms.size() >= 2 or time > 35.0) and _has_hint_key("no_belt"):
+		return "no_belt"
+	if economy.IsUnlocked("arm") and not belts.is_empty() and not _has_swapper_type("arm") and _has_hint_key("no_arm"):
+		return "no_arm"
+	if ghosts.size() >= 2 and resonance_charge > 0.01 and resonance_charge < 0.999 and _has_hint_key("resonance"):
 		return "resonance"
 	for id in ghosts:
-		if ghosts[id].standing:
+		var g: SimGhost = ghosts[id]
+		if g.standing or g.burst_active > 0.0 or g.relay_active > 0.0:
 			return "default"
 	return "ghost_idle"
 

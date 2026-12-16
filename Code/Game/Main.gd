@@ -345,6 +345,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					_exit_plan()
 				elif _dismantle_mode or pending_kind != "" or sim.held_crystal >= 0 or _selected_cell.x >= 0 or _drag_from != INVALID_CELL:
 					_cancel()
+				elif rig.IsEye():
+					_exit_eye()
 				elif not hud.IsIntroVisible():
 					hud.ToggleMenu()
 			KEY_DELETE, KEY_BACKSPACE:
@@ -376,7 +378,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					var entry: Array = _hotkeys[event.keycode]
 					var hk_kind := String(entry[0])
 					var hk_id := String(entry[1])
-					if pending_type == hk_id and pending_kind == hk_kind:
+					if not sim.economy.IsUnlocked(hk_id):
+						hud.ShowToast("「%s」尚未解锁" % GameData.DisplayName(hk_id))
+					elif pending_type == hk_id and pending_kind == hk_kind:
 						_clear_build()
 					else:
 						_select_build(hk_kind, hk_id)
@@ -500,9 +504,9 @@ func _on_primary_release(screen_pos: Vector2) -> void:
 	_drag_from = INVALID_CELL
 	_drag_active = false
 	world.SetDragPreview(INVALID_CELL, INVALID_CELL, false)
-	var pick_d := _pick_3d(screen_pos, active_layer)
+	var pick_d := _pick_3d(screen_pos, from_l)
 	var cell: Vector2i = pick_d["cell"]
-	var dst_l: int = active_layer
+	var dst_l: int = from_l
 	if not was_drag or cell == INVALID_CELL or (cell == from and dst_l == from_l):
 		_click_at(from, from_l)
 		return
@@ -542,16 +546,26 @@ func _click_at(cell: Vector2i, layer: int = 0) -> void:
 
 	if pending_kind != "":
 		var build_layer := _effective_build_layer() if pending_kind == Sim.KIND_DECK else layer
+		var auto_deck := _needs_auto_deck(pending_kind, pending_type, cell, build_layer)
+		if auto_deck:
+			var dr_dk := sim.Build(Sim.KIND_DECK, "gantry", cell, 0, build_layer)
+			if not bool(dr_dk.get("ok", false)):
+				hud.ShowToast(_reason(String(dr_dk.get("reason", ""))))
+				return
 		var result := sim.Build(pending_kind, pending_type, cell, pending_facing, build_layer)
 		if bool(result.get("ok", false)):
 			var built_l := int(result.get("layer", build_layer))
 			if pending_kind == Sim.KIND_DECK:
 				hud.ShowToast("L%d 龙门机架就位（按 ] 切至该层叠放机器）" % built_l)
+			elif auto_deck:
+				hud.ShowToast("L%d 已自动垫架并造好「%s」" % [built_l, GameData.DisplayName(pending_type)])
 			else:
 				hud.ShowToast("造好了" if built_l == 0 else "L%d 造好了" % built_l)
 			if pending_kind == Sim.KIND_GHOST and _codex != null:
 				_codex.ObserveGhost(pending_type)
 		else:
+			if auto_deck:
+				sim.RemoveDeckAt(cell, build_layer, 1.0)
 			hud.ShowToast(_reason(String(result.get("reason", ""))))
 		return
 
@@ -1243,9 +1257,15 @@ func _update_hover() -> void:
 	var preview: Dictionary = {}
 	var cursor_facing := pending_facing
 	var cursor_layer := hover_layer
-	if _drag_from != INVALID_CELL and (_drag_active or cell != _drag_from or active_layer != _drag_from_layer):
-		cursor_layer = active_layer
-		valid = _can_move_to(cell, active_layer)
+	if _drag_from != INVALID_CELL:
+		var drag_pick := _pick_3d(get_viewport().get_mouse_position(), _drag_from_layer) if _dev_hover_cell == INVALID_CELL else {"cell": _dev_hover_cell, "layer": _drag_from_layer}
+		cell = drag_pick["cell"]
+		layer = _drag_from_layer
+		hover_cell = cell
+		hover_layer = layer
+	if _drag_from != INVALID_CELL and (_drag_active or cell != _drag_from):
+		cursor_layer = _drag_from_layer
+		valid = _can_move_to(cell, _drag_from_layer)
 		var drag_e := sim.CellEntity(_drag_from, _drag_from_layer)
 		if not drag_e.is_empty():
 			var dk := String(drag_e.get("kind", ""))
@@ -1254,13 +1274,18 @@ func _update_hover() -> void:
 			var df := _entity_facing(dk, did)
 			cursor_facing = df
 			show_arrow = true
-			preview = sim.PreviewPlacement(dk, dt_id, cell, df, active_layer)
-		world.SetDragPreview(_drag_from, cell, valid, _drag_from_layer, active_layer)
+			preview = sim.PreviewPlacement(dk, dt_id, cell, df, _drag_from_layer)
+		world.SetDragPreview(_drag_from, cell, valid, _drag_from_layer, _drag_from_layer)
 	elif pending_kind != "":
 		cursor_layer = _effective_build_layer() if pending_kind == Sim.KIND_DECK else hover_layer
 		show_arrow = pending_kind != Sim.KIND_DECK
 		valid = _can_place(cell, cursor_layer)
 		preview = sim.PreviewPlacement(pending_kind, pending_type, cell, pending_facing, cursor_layer)
+		if _needs_auto_deck(pending_kind, pending_type, cell, cursor_layer):
+			preview["auto_deck"] = true
+			var total_c := sim.CostOf(pending_kind, pending_type) + sim.CostOf(Sim.KIND_DECK, "gantry")
+			var base_sum := String(preview.get("summary", ""))
+			preview["summary"] = "自动垫 L%d 龙门架（总价 %d） · %s" % [cursor_layer, total_c, base_sum]
 		world.SetDragPreview(INVALID_CELL, INVALID_CELL, false)
 	elif sim.held_crystal >= 0:
 		valid = _can_drop(cell, hover_layer)
@@ -1438,6 +1463,22 @@ func _apply_smart_facing(kind: String, type_id: String, cell: Vector2i, layer: i
 					if nm != null and not nm.ModifiesGhosts() and not nm.IsVerticalLift() and nm.facing == posmod(f + 2, 4):
 						pending_facing = f
 						return
+	elif kind == Sim.KIND_SWAPPER:
+		var best_f := pending_facing
+		var best_score := -1
+		for offset in 4:
+			var f := posmod(pending_facing + offset, 4)
+			var pv := sim.PreviewPlacement(kind, type_id, cell, f, layer)
+			var sc := 0
+			if bool(pv.get("front_belt", false)):
+				sc += 2
+			if bool(pv.get("back_belt", false)):
+				sc += 1
+			if sc > best_score:
+				best_score = sc
+				best_f = f
+		if best_score > 0:
+			pending_facing = best_f
 
 
 func _update_probe_hud(cell: Vector2i, preview: Dictionary, layer: int = 0, dismantle_pv: Dictionary = {}) -> void:
@@ -1622,6 +1663,18 @@ func _raycast_entity_3d(origin: Vector3, dir: Vector3) -> Dictionary:
 			best_t = t5
 			best_cell = b.cell
 			best_layer = b.layer
+	for did in sim.decks:
+		var dk: SimDeck = sim.decks[did]
+		if layer_slice and dk.layer > active_layer:
+			continue
+		if sim.HasEntityAt(dk.cell, dk.layer):
+			continue
+		var dky := sim.grid.LayerY(dk.layer) - 0.06
+		var t6 := _ray_sphere(origin, dir, Vector3(dk.base.x, dky, dk.base.y), 0.48)
+		if t6 > 0.0 and t6 < best_t:
+			best_t = t6
+			best_cell = dk.cell
+			best_layer = dk.layer
 	return {"cell": best_cell, "layer": best_layer}
 
 
@@ -1644,6 +1697,26 @@ static func _ray_sphere(origin: Vector3, dir: Vector3, center: Vector3, radius: 
 	return t2 if t2 > 0.05 else -1.0
 
 
+## 高层建造时若当前格悬空但下层有支撑、已解锁龙门架且预算足够「机架 + 本体」，允许一键自动垫架。
+func _needs_auto_deck(kind: String, type_id: String, cell: Vector2i, layer: int) -> bool:
+	if layer < 1 or kind == Sim.KIND_DECK or kind.is_empty():
+		return false
+	if not sim.grid.InField3(cell, layer):
+		return false
+	if sim.HasFloorSupport(cell, layer):
+		return false
+	if not sim.economy.IsUnlocked("gantry") or not sim.economy.IsUnlocked(type_id):
+		return false
+	if not sim.CanBuildDeckAt(cell, layer):
+		return false
+	if not sim.CanBuildAt(cell, layer) or sim.HasEntityAt(cell, layer):
+		return false
+	if sim.debug_free_build:
+		return true
+	var total_cost := sim.CostOf(kind, type_id) + sim.CostOf(Sim.KIND_DECK, "gantry")
+	return sim.economy.CanAfford(total_cost)
+
+
 func _can_place(cell: Vector2i, layer: int = 0) -> bool:
 	if cell == INVALID_CELL:
 		return false
@@ -1654,10 +1727,10 @@ func _can_place(cell: Vector2i, layer: int = 0) -> bool:
 	else:
 		if not sim.CanBuildAt(cell, layer):
 			return false
-		if not sim.HasFloorSupport(cell, layer):
-			return false
 		if sim.HasEntityAt(cell, layer):
 			return false
+		if not sim.HasFloorSupport(cell, layer):
+			return _needs_auto_deck(pending_kind, pending_type, cell, layer)
 	if not sim.economy.IsUnlocked(pending_type):
 		return false
 	return sim.CanAffordBuild(pending_kind, pending_type)
@@ -1796,6 +1869,7 @@ func _connect_hud() -> void:
 	hud.VolumeChanged.connect(_on_volume_changed)
 	hud.MuteToggled.connect(_on_mute_toggled)
 	hud.ShakeToggled.connect(_on_shake_toggled)
+	hud.InspectorClosed.connect(_clear_selection)
 
 
 func _apply_saved_settings() -> void:
@@ -1859,13 +1933,9 @@ func _on_ghost_discovered(type_id: String, ghost_name: String, summary: String) 
 	hud.PlayDiscoveryBanner(ghost_name, summary)
 
 
-func _on_ghost_intel_advanced(type_id: String, stage: int, note: String) -> void:
+func _on_ghost_intel_advanced(_type_id: String, _stage: int, _note: String) -> void:
 	_meta["ghost_intel"] = _codex.ExportGhostIntel()
 	_save.SaveMeta(_meta)
-	if stage == 1:
-		var gname := GameData.DisplayName(type_id)
-		sfx.Play("ui_click", -7.0)
-		hud.ShowToast("✦ 卡片更新 · 初析「%s」：%s" % [gname, note])
 
 
 func _has_dev_arg() -> bool:
@@ -1881,6 +1951,13 @@ func _shake(amount: float) -> void:
 
 
 func _on_intro_dismissed() -> void:
+	var target_lvl := String(_meta.get("current_level", String(sim.level.get("id", "01"))))
+	if not target_lvl.is_empty() and target_lvl != String(sim.level.get("id", "")) and not GameData.Level(target_lvl).is_empty():
+		GameSession.current_level = target_lvl
+		GameSession.autostart = true
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		get_tree().reload_current_scene()
+		return
 	var active_mod := String(sim.level.get("active_modifier", {}).get("id", ""))
 	if sim.run_state != Sim.PLAYING or active_mod != GameSession.modifier_id:
 		GameSession.autostart = true
@@ -2124,17 +2201,18 @@ func _sync_tutorial(_dt: float) -> void:
 				else:
 					note = "让两只同周期鬼靠得更近并同时立正，地面重叠处就会烧出金白色清场线！"
 		5:
-			# 机械轨道闭环：传送带 + 装卸臂自动换晶
+			# 机械轨道闭环：传送带 + 装卸臂自动换晶（校验装卸臂真正对准带子与机关）
 			var arm_unlocked := sim.economy.IsUnlocked("arm")
 			var has_belt := not sim.belts.is_empty()
-			var has_arm := not sim.swappers.is_empty()
-			if not arm_unlocked and not has_arm:
+			var arm_diag := _tutorial_arm_status()
+			var arm_ok := bool(arm_diag.get("ok", false))
+			if not arm_unlocked and sim.swappers.is_empty():
 				tasks = [has_belt, true]
 				note = "当前夜规已禁用装卸臂，可铺传送带或直接点下方「下一步 →」继续！"
 			else:
-				tasks = [has_belt, has_arm]
-				if has_belt and has_arm:
-					_advance_tut_with_toast(6, "✦ 自动换晶轨道已就位！空晶绕带充能后会自动塞回机关，准备开波！")
+				tasks = [has_belt, arm_ok]
+				if has_belt and arm_ok:
+					_advance_tut_with_toast(6, "✦ 自动换晶轨道已连通！空晶绕带充能后会自动塞回机关，准备开波！")
 					return
 				if not has_belt:
 					if pending_type != "belt":
@@ -2144,6 +2222,8 @@ func _sync_tutorial(_dt: float) -> void:
 					m1_cell = _tutorial_belt_cell()
 					m1_col = Palette.CRYSTAL
 					m1_text = "▼ ① 铺传送带：绕经脉冲区给空晶充能"
+				elif not sim.swappers.is_empty():
+					note = String(arm_diag.get("note", "请把装卸臂放近机关并按 R 将青箭对准前方传送带！"))
 				else:
 					if pending_type != "arm":
 						hl_target = "build:arm"
@@ -2200,6 +2280,24 @@ func _tutorial_first_ghost() -> SimGhost:
 	for gid in sim.ghosts:
 		return sim.ghosts[gid]
 	return null
+
+
+func _tutorial_arm_status() -> Dictionary:
+	if sim.swappers.is_empty():
+		return {"ok": false, "note": ""}
+	var any_mech := false
+	for sid in sim.swappers:
+		var s: SimSwapper = sim.swappers[sid]
+		var pv := sim.PreviewPlacement(Sim.KIND_SWAPPER, s.type_id, s.cell, s.facing, s.layer)
+		var mechs_in := int(pv.get("mechs_in", 0))
+		var front_belt := bool(pv.get("front_belt", false))
+		if mechs_in > 0 and front_belt:
+			return {"ok": true, "note": ""}
+		if mechs_in > 0:
+			any_mech = true
+	if any_mech:
+		return {"ok": false, "note": "装卸臂已照看机关，但正前方没有来料传送带 — 悬停按 R 把青色箭头转向带子！"}
+	return {"ok": false, "note": "装卸臂离机关太远 — 拖到机关 1.9 格内，并让青箭朝向传送带即可连通！"}
 
 
 func _tutorial_standing_ghost() -> SimGhost:
@@ -2724,6 +2822,9 @@ func _flush_requested_restore() -> void:
 	if not _restore_pending:
 		return
 	_restore_pending = false
+	_clear_selection()
+	_clear_build()
+	_set_dismantle_mode(false, false)
 	sim.RestoreSnapshot()
 	_accum = 0.0
 	hud.HideOverlay()
@@ -2854,6 +2955,9 @@ func _on_run_cleared_progress() -> void:
 	}
 	by_mod[mod_key] = bucket
 	_meta["cleared_by_mod"] = by_mod
+	var next_id := String(sim.level.get("next_level", ""))
+	if not next_id.is_empty() and not GameData.Level(next_id).is_empty():
+		_meta["current_level"] = next_id
 	_save.SaveMeta(_meta)
 	hud.SyncMeta(_meta)
 

@@ -375,13 +375,14 @@ func SetPlacementPreview(preview: Dictionary, cell: Vector2i, facing: int, valid
 	var interference := String(preview.get("interference", ""))
 	var dir := _facing_dir(facing)
 
-	# 龙门机架全息预演框
+	# 龙门机架全息预演框（手动放机架或高层自动垫架时均显示）
 	if _holo_deck != null:
-		if kind == Sim.KIND_DECK:
+		var auto_dk := bool(preview.get("auto_deck", false))
+		if kind == Sim.KIND_DECK or auto_dk:
 			_holo_deck.visible = true
 			_holo_deck.position = Vector3(w.x, sim.grid.LayerY(maxi(0, eff_layer - 1)) + sim.grid.layer_height * 0.5, w.y)
 			var dcol := Palette.ACCENT if valid else Palette.DANGER
-			_holo_deck_mat.albedo_color = Color(dcol.r, dcol.g, dcol.b, 0.28 if valid else 0.32)
+			_holo_deck_mat.albedo_color = Color(dcol.r, dcol.g, dcol.b, 0.24 if auto_dk else (0.28 if valid else 0.32))
 		else:
 			_holo_deck.visible = false
 
@@ -410,8 +411,8 @@ func SetPlacementPreview(preview: Dictionary, cell: Vector2i, facing: int, valid
 			elif valid and interference == "cancel":
 				gcol = Palette.DANGER
 			_holo_body_mat.albedo_color = Color(gcol.r, gcol.g, gcol.b, 0.34)
-			# 翘脚点（+Z 方向，与 facing 对齐）；接力鬼无需受力点
-			_holo_foot.visible = gkind != SimGhost.KIND_RELAY
+			# 翘脚点（+Z 方向，与 facing 对齐）；接力鬼/摆锤鬼无顶脚受力点
+			_holo_foot.visible = gkind != SimGhost.KIND_RELAY and gkind != SimGhost.KIND_OSCILLATE
 			var fcol := Palette.WARN if gkind == SimGhost.KIND_TOPPLE else Palette.ACCENT
 			if not valid:
 				fcol = Palette.DANGER
@@ -594,7 +595,24 @@ func _build_atmosphere() -> void:
 			var pz: float = float(sz) * half_z
 			var pylon := Node3D.new()
 			pylon.position = Vector3(px, 0.0, pz)
+			pylon.rotation.y = atan2(-px, -pz)
 			add_child(pylon)
+
+			var pylon_art := ArtRegistry.InstantiateVisual("environment", "pylon", 3.1)
+			if bool(pylon_art.get("ok", false)):
+				pylon.add_child(pylon_art["root"] as Node3D)
+				var lamp_orb := MeshInstance3D.new()
+				var lom := SphereMesh.new()
+				lom.radius = 0.16
+				lom.height = 0.32
+				lom.radial_segments = 10
+				lom.rings = 5
+				lamp_orb.mesh = lom
+				lamp_orb.position = Vector3(0.0, 2.38, 0.56)
+				lamp_orb.material_override = lamp_mat
+				lamp_orb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				pylon.add_child(lamp_orb)
+				continue
 
 			var shaft := MeshInstance3D.new()
 			var sm := BoxMesh.new()
@@ -1039,13 +1057,18 @@ func _update_observe_gizmos() -> void:
 					diag_tag = "推头 · 未顶到同层鬼"
 				elif not bool(targets[0].get("good", true)):
 					col = Palette.DANGER
-					diag_tag = "推身会倒！"
+					diag_tag = String(targets[0].get("label", "顶错位置！"))
 				elif m.pushing:
 					col = Palette.ACCENT
-					diag_tag = "发力顶脚 ✓"
+					var role0 := String(targets[0].get("role", "foot"))
+					diag_tag = "发力推背发锤 ✓" if role0 == "body" else "发力顶脚 ✓"
 				else:
 					col = Palette.WARN
-					diag_tag = "槽内晶已耗尽 · 需换晶" if m.crystal_id >= 0 else "对准脚部 · 待插晶"
+					var role1 := String(targets[0].get("role", "foot"))
+					if m.crystal_id >= 0:
+						diag_tag = "槽内晶已耗尽 · 需换晶"
+					else:
+						diag_tag = "对准锤背 · 待插晶" if role1 == "body" else "对准脚部 · 待插晶"
 				_obs_vec.visible = true
 				_obs_vec.position = Vector3(mid.x, ly + 0.30, mid.y)
 				_obs_vec.rotation.y = atan2(dir.x, dir.y)
@@ -1083,10 +1106,28 @@ func _update_observe_gizmos() -> void:
 			_obs_vec_mat.albedo_color = Palette.CRYSTAL
 			_obs_vec_mat.emission = Palette.CRYSTAL
 			_obs_head.visible = false
+			var spv := sim.PreviewPlacement(Sim.KIND_SWAPPER, s.type_id, s.cell, s.facing, s.layer)
+			var smech := int(spv.get("mechs_in", 0))
+			var sfront := bool(spv.get("front_belt", false))
+			var sback := bool(spv.get("back_belt", false))
+			var scol := Palette.ACCENT if (smech > 0 and sfront) else Palette.WARN
+			var stag := "装卸臂 · 照看%d台 · 青前取/琥珀后吐" % smech
+			if smech <= 0:
+				stag = "装卸臂 · 半径内无机关（需贴近机关）"
+				scol = Palette.WARN
+			elif not sfront:
+				stag = "装卸臂 · 缺青色前方来料带（按 R 旋转）"
+				scol = Palette.WARN
+			elif sback:
+				stag = "装卸臂 · 照看%d台 · 前吃后吐已连通 ✓" % smech
+				scol = Palette.ACCENT
+			else:
+				stag = "装卸臂 · 照看%d台 · 前带已通/后吐空地" % smech
+				scol = Palette.CRYSTAL
 			_obs_label.visible = true
 			_obs_label.position = Vector3(s.base.x, ly + 1.08, s.base.y)
-			_obs_label.text = "装卸臂 · 青球前带取满晶 / 琥珀后带吐空晶"
-			_obs_label.modulate = Palette.CRYSTAL
+			_obs_label.text = stag
+			_obs_label.modulate = scol
 		_:
 			_obs_foot.visible = false
 			_obs_vec.visible = false
@@ -1166,6 +1207,12 @@ func _build_center() -> void:
 	inner.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(inner)
 
+	var altar_art := ArtRegistry.InstantiateVisual("environment", "altar", 0.36)
+	if bool(altar_art.get("ok", false)):
+		var ar := altar_art["root"] as Node3D
+		ar.position = Vector3(0, 0.02, 0)
+		add_child(ar)
+
 	for i in 8:
 		var a := TAU * float(i) / 8.0
 		var tick := MeshInstance3D.new()
@@ -1231,12 +1278,12 @@ func ShowCellMarker(cell: Vector2i, color: Color, label_text: String = "") -> vo
 		_tut_marker.add_child(_tut_marker_chevron)
 
 		_tut_marker_label = Label3D.new()
-		_tut_marker_label.font_size = 50
-		_tut_marker_label.pixel_size = 0.0044
-		_tut_marker_label.position.y = 2.68
+		_tut_marker_label.font_size = 44
+		_tut_marker_label.pixel_size = 0.0038
+		_tut_marker_label.position.y = 3.05
 		_tut_marker_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		_tut_marker_label.outline_modulate = Color(0.015, 0.025, 0.04, 0.98)
-		_tut_marker_label.outline_size = 12
+		_tut_marker_label.outline_size = 11
 		_tut_marker_label.no_depth_test = true
 		_tut_marker.add_child(_tut_marker_label)
 
@@ -1299,12 +1346,12 @@ func ShowSecondaryCellMarker(cell: Vector2i, color: Color, label_text: String = 
 		_tut_marker2.add_child(_tut_marker2_chevron)
 
 		_tut_marker2_label = Label3D.new()
-		_tut_marker2_label.font_size = 44
-		_tut_marker2_label.pixel_size = 0.0040
-		_tut_marker2_label.position.y = 1.32
+		_tut_marker2_label.font_size = 42
+		_tut_marker2_label.pixel_size = 0.0036
+		_tut_marker2_label.position.y = 0.78
 		_tut_marker2_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		_tut_marker2_label.outline_modulate = Color(0.015, 0.025, 0.04, 0.98)
-		_tut_marker2_label.outline_size = 11
+		_tut_marker2_label.outline_size = 10
 		_tut_marker2_label.no_depth_test = true
 		_tut_marker2.add_child(_tut_marker2_label)
 
@@ -1316,6 +1363,13 @@ func ShowSecondaryCellMarker(cell: Vector2i, color: Color, label_text: String = 
 	_tut_marker2_label.text = label_text
 	_tut_marker2_label.modulate = color.lightened(0.28)
 	_tut_marker2_label.visible = not label_text.is_empty()
+	if sim.grid.InField(connect_from) and connect_from != cell:
+		var away := (w - sim.grid.CellToWorld(connect_from)).normalized()
+		_tut_marker2_label.position.x = away.x * 0.55
+		_tut_marker2_label.position.z = away.y * 0.55
+	else:
+		_tut_marker2_label.position.x = 0.0
+		_tut_marker2_label.position.z = 0.0
 	_tut_marker2.visible = true
 
 	if sim.grid.InField(connect_from) and connect_from != cell:
@@ -1397,6 +1451,7 @@ func _build_avatar() -> void:
 	var art := ArtRegistry.InstantiateVisual("avatar", "player_ghost", 1.25)
 	if bool(art.get("ok", false)):
 		_avatar.add_child(art["root"] as Node3D)
+		ArtRegistry.PlayAnim(art.get("anim") as AnimationPlayer, "idle")
 	else:
 		var body := MeshInstance3D.new()
 		var sphere := SphereMesh.new()
@@ -1705,15 +1760,15 @@ func _process(delta: float) -> void:
 				_tut_marker_chevron.position.y = 1.78 + bob
 				_tut_marker_chevron.rotation.y += delta * 2.2
 			if _tut_marker_label != null:
-				_tut_marker_label.position.y = 2.68 + bob * 0.55
+				_tut_marker_label.position.y = 3.05 + bob * 0.45
 		if _tut_marker2 != null and _tut_marker2.visible:
 			if _tut_marker2_ring != null:
 				_tut_marker2_ring.scale = Vector3(s, 1.0, s)
 			if _tut_marker2_chevron != null:
-				_tut_marker2_chevron.position.y = 1.00 - bob * 0.50
+				_tut_marker2_chevron.position.y = 1.00 - bob * 0.45
 				_tut_marker2_chevron.rotation.y -= delta * 2.0
 			if _tut_marker2_label != null:
-				_tut_marker2_label.position.y = 1.32 - bob * 0.35
+				_tut_marker2_label.position.y = 0.78 - bob * 0.28
 		if _tut_beam != null and _tut_beam.visible and _tut_beam_mat != null:
 			_tut_beam_mat.albedo_color.a = 0.45 + 0.35 * (0.5 + 0.5 * sin(_tut_marker_t * 6.5))
 	if _select_marker != null and _select_marker.visible:

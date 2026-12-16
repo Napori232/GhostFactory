@@ -125,6 +125,9 @@ func _set_energy(c: SimCrystal) -> void:
 		_shell_mat.albedo_color = Color(_color.r, _color.g, _color.b, 0.45 if charged else 0.22)
 		_shell_mat.emission_energy_multiplier = (0.14 + ratio * 0.45) if charged else 0.02
 	for gm in _art_glow_mats:
-		(gm as StandardMaterial3D).emission_energy_multiplier = 0.1 + ratio * 1.8
+		var m := gm as StandardMaterial3D
+		m.albedo_color = Color(_color.r, _color.g, _color.b, 0.90) if charged else Color(0.20, 0.26, 0.32, 0.55)
+		m.emission = _color.lightened(0.08)
+		m.emission_energy_multiplier = (0.18 + ratio * 0.88) if charged else 0.03
 	if _art_sprite != null:
 		_art_sprite.modulate = _color.lerp(Color.WHITE, 0.45 + ratio * 0.55) if charged else Color(0.55, 0.65, 0.72, 0.72)

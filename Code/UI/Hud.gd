@@ -47,6 +47,7 @@ signal LayerSliceToggled
 signal VolumeChanged(linear: float)
 signal MuteToggled(muted: bool)
 signal ShakeToggled(enabled: bool)
+signal InspectorClosed
 
 var sim: Sim
 var _codex: Codex
@@ -75,6 +76,9 @@ var _menu_button: Button
 
 var _outlaw_box: Control
 var _outlaw_value: Label
+var _wave_preview_panel: PanelContainer
+var _wave_preview_label: Label
+var _wave_preview_style: StyleBoxFlat
 
 var _buttons: Dictionary = {}
 var _button_kinds: Dictionary = {}
@@ -205,6 +209,7 @@ func Bind(sim_ref: Sim, codex_ref: Codex = null, meta_ref: Dictionary = {}) -> v
 
 	_build_top_bar()
 	_build_boss_bar()
+	_build_wave_preview()
 	_build_hidden_compat_stubs()
 	_build_hint()
 	_build_probe()
@@ -366,11 +371,23 @@ func Refresh(dt: float) -> void:
 		if e.IsBoss():
 			boss = e
 			break
-	_boss_panel.visible = boss != null and not IsIntroVisible()
+	if _boss_panel != null:
+		_boss_panel.visible = boss != null and not IsIntroVisible()
 	if boss != null:
 		_boss_bar.max_value = boss.max_hp
 		_boss_bar.value = boss.hp
 		_boss_label.text = "魅王  %d / %d" % [int(ceil(boss.hp)), int(boss.max_hp)]
+	if _wave_preview_panel != null and _wave_preview_label != null:
+		var show_wp := is_prep and not IsIntroVisible() and not IsModalOpen() and not _plan_mode \
+			and not _boss_panel.visible and (debug_panel == null or not debug_panel.IsOpen())
+		_wave_preview_panel.visible = show_wp
+		if show_wp:
+			var wp_info := _next_wave_compact()
+			_wave_preview_label.text = String(wp_info["text"])
+			var wcol: Color = wp_info["color"]
+			_wave_preview_label.add_theme_color_override("font_color", wcol.lightened(0.22))
+			if _wave_preview_style != null:
+				_wave_preview_style.border_color = wcol
 
 	_pause_button.text = "继续" if sim.paused else "暂停"
 
@@ -419,6 +436,8 @@ func Refresh(dt: float) -> void:
 			top_y = 148.0
 		elif _boss_panel != null and _boss_panel.visible:
 			top_y = 132.0
+		elif _wave_preview_panel != null and _wave_preview_panel.visible:
+			top_y = 96.0
 		_toast_panel.offset_top = top_y
 		_toast_panel.offset_bottom = top_y + 36.0
 	if _toast_t > 0.0:
@@ -597,7 +616,9 @@ func _refresh_intro_meta() -> void:
 			stat_lbl.text = "%d 波  ·  初始预算 %d" % [waves.size(), eff_budget]
 
 	if _intro_continue != null:
-		var lvl_name := String(sim.level.get("name", "第一夜"))
+		var cur_id := String(_meta.get("current_level", String(sim.level.get("id", "01"))))
+		var cur_lvl := GameData.Level(cur_id)
+		var lvl_name := String(cur_lvl.get("name", String(sim.level.get("name", "第一夜"))))
 		_intro_continue.text = "继续守夜  ·  %s" % lvl_name
 	_sync_audio_icon()
 
@@ -610,13 +631,14 @@ func _sync_audio_icon() -> void:
 
 
 func _set_play_ui_visible(on: bool) -> void:
-	for panel in [_top_panel, _hint_panel, _build_bar, _inspector, _held_panel, _boss_panel, _plan_bar, _probe_panel, _layer_bar]:
+	for panel in [_top_panel, _hint_panel, _build_bar, _inspector, _held_panel, _boss_panel, _wave_preview_panel, _plan_bar, _probe_panel, _layer_bar]:
 		if panel != null:
 			panel.visible = on and (panel != _inspector or _inspector_cell.x >= 0) \
 				and (panel != _held_panel or sim.held_crystal >= 0) \
 				and (panel != _plan_bar or _plan_mode) \
 				and (panel != _layer_bar or _max_layers > 1) \
-				and (panel != _probe_panel)
+				and (panel != _probe_panel) \
+				and (panel != _wave_preview_panel)
 	if _right_panel != null:
 		_right_panel.visible = false
 	if _lab_bar != null:
@@ -1256,6 +1278,29 @@ func _build_boss_bar() -> void:
 	col.add_child(_boss_bar)
 
 
+func _build_wave_preview() -> void:
+	_wave_preview_panel = PanelContainer.new()
+	_wave_preview_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_wave_preview_style = StyleBoxFlat.new()
+	_wave_preview_style.bg_color = Color(0.024, 0.044, 0.068, 0.88)
+	_wave_preview_style.border_color = Palette.ACCENT
+	_wave_preview_style.set_border_width_all(1)
+	_wave_preview_style.border_width_left = 3
+	_wave_preview_style.set_corner_radius_all(7)
+	_wave_preview_style.content_margin_left = 10
+	_wave_preview_style.content_margin_right = 10
+	_wave_preview_style.content_margin_top = 3
+	_wave_preview_style.content_margin_bottom = 3
+	_wave_preview_panel.add_theme_stylebox_override("panel", _wave_preview_style)
+	_place(_wave_preview_panel, 1, 0, 1, 0, -356, 62, -10, 88)
+	_wave_preview_panel.visible = false
+	_root.add_child(_wave_preview_panel)
+	_wave_preview_label = _label("", 12, Palette.ACCENT, true)
+	_wave_preview_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_wave_preview_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_wave_preview_panel.add_child(_wave_preview_label)
+
+
 func _build_hint() -> void:
 	var panel := _panel()
 	_hint_panel = panel
@@ -1297,10 +1342,12 @@ func _build_probe() -> void:
 	sb.content_margin_top = 3
 	sb.content_margin_bottom = 3
 	_probe_panel.add_theme_stylebox_override("panel", sb)
-	_place(_probe_panel, 0, 1, 0, 1, 8, -158, 520, -130)
+	_place(_probe_panel, 0, 1, 0, 1, 8, -168, 536, -142)
 	_probe_panel.visible = false
 	_root.add_child(_probe_panel)
 	_probe_label = _label("", 12, Palette.ACCENT, true)
+	_probe_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_probe_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_probe_panel.add_child(_probe_label)
 
 
@@ -1381,7 +1428,10 @@ func _build_inspector() -> void:
 	close.text = "×"
 	close.focus_mode = Control.FOCUS_NONE
 	close.custom_minimum_size = Vector2(26, 24)
-	close.pressed.connect(func(): HideInspector())
+	close.pressed.connect(func():
+		HideInspector()
+		InspectorClosed.emit()
+	)
 	head.add_child(close)
 
 	_ins_role = _label("", 12, Palette.ACCENT)
@@ -2669,7 +2719,7 @@ func _next_wave_text() -> String:
 	var lines: Array = []
 	var bonus := sim.WavePressureBonus()
 	for grp in groups:
-		var count := maxi(1, int(grp.get("count", 1))) + bonus
+		var count := WaveMath.GroupCount(grp, bonus)
 		var dir := _direction_label(float(grp.get("center_deg", 90.0)), float(grp.get("arc_deg", 0.0)))
 		var label := _enemy_label(grp)
 		lines.append("%s · %s ×%d" % [dir, label, count])
@@ -2691,6 +2741,35 @@ func _next_wave_text() -> String:
 		var tier := maxi(1, index - rewards.size() + 1)
 		text += "\n无尽奖励：+%d 预算" % (32 + mini(tier * 4, 40))
 	return text
+
+
+func _next_wave_compact() -> Dictionary:
+	var wave := sim.NextWave()
+	var groups: Array = wave.get("groups", [])
+	if groups.is_empty():
+		return {"text": "第 %d 波预告 · 待命" % (sim.waves.next_index + 1), "color": Palette.ACCENT}
+	var bonus := sim.WavePressureBonus()
+	var parts: Array = []
+	var has_boss := false
+	var has_armor := false
+	var has_fast := false
+	for grp in groups:
+		var count := WaveMath.GroupCount(grp, bonus)
+		var dir := _direction_label(float(grp.get("center_deg", 90.0)), float(grp.get("arc_deg", 0.0)))
+		var lbl := _enemy_label(grp)
+		if bool(grp.get("boss", false)):
+			has_boss = true
+			parts.append("★%s %s×%d" % [dir, lbl, count])
+		else:
+			if float(grp.get("armor", 1.0)) < 0.8:
+				has_armor = true
+			if float(grp.get("speed", 0.5)) > 0.8:
+				has_fast = true
+			parts.append("%s %s×%d" % [dir, lbl, count])
+	var prefix := ("无尽第%d波" if sim.IsEndless() else "第%d波预告") % (sim.waves.next_index + 1)
+	var suffix := (" (越界+%d)" % bonus) if bonus > 0 else ""
+	var col := Palette.DANGER if has_boss else (Palette.WARN if (has_armor or has_fast) else Palette.ACCENT)
+	return {"text": "%s · %s%s" % [prefix, " + ".join(parts), suffix], "color": col}
 
 
 func _direction_label(center_deg: float, arc_deg: float) -> String:
@@ -2798,6 +2877,8 @@ func _on_outlaw_razed(_cell: Vector2i, kind: String) -> void:
 			label = "传送带"
 		Sim.KIND_SWAPPER:
 			label = "装卸臂"
+		Sim.KIND_DECK:
+			label = "龙门机架"
 	ShowToast("一处越界%s被魅拆了" % label)
 
 
@@ -2873,11 +2954,11 @@ func _on_run_cleared() -> void:
 		var next_name := String(GameData.Level(next_id).get("name", next_id))
 		_overlay_button.text = "下一夜 · %s (Enter)" % next_name
 		_overlay_button.pressed.connect(_on_overlay_next)
+		_overlay_endless_btn.visible = true
 	else:
-		_overlay_button.text = "再守一夜 (Enter)"
-		_overlay_button.pressed.connect(_on_overlay_restart)
-
-	_overlay_endless_btn.visible = true
+		_overlay_button.text = "继续无尽守夜 (Enter)"
+		_overlay_button.pressed.connect(_on_overlay_endless)
+		_overlay_endless_btn.visible = false
 
 	_reset_overlay_secondary()
 	_overlay_button2.text = "重打本夜"
@@ -2907,9 +2988,14 @@ func _present_overlay() -> void:
 
 
 func _reset_overlay_primary() -> void:
-	for cb in [_on_overlay_restore, _on_overlay_restart, _on_overlay_next]:
+	for cb in [_on_overlay_restore, _on_overlay_restart, _on_overlay_next, _on_overlay_endless]:
 		if _overlay_button.pressed.is_connected(cb):
 			_overlay_button.pressed.disconnect(cb)
+
+
+func _on_overlay_endless() -> void:
+	_overlay.visible = false
+	EndlessRequested.emit()
 
 
 func _reset_overlay_secondary() -> void:

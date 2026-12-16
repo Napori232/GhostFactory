@@ -90,6 +90,7 @@ func _ready() -> void:
 	_run("Z 轴 3D 波形场：上下叠鬼越清场线 / 高层俯射加成", Test_VerticalWaveField)
 	_run("Z 轴快照回溯：机架与多层实体 ID / 占用表完整还原", Test_VerticalSnapshot)
 	_run("美术零代码接入管线、层切透视与 HUD 楼层控制", Test_ArtRegistryAndHudLayers)
+	_run("v17.1 刁钻评测回归：Boss 防翻倍 / 越界机架 / 精准预览 / 预告条 / 防裁切", Test_V171CriticFixes)
 
 	print("")
 	for line in _messages:
@@ -2821,6 +2822,17 @@ func Test_ArtRegistryAndHudLayers() -> void:
 	var counts: Dictionary = audit.get("counts", {})
 	var audit_items: Array = audit.get("items", [])
 	Check(audit_items.size() >= 18, "自检报告覆盖全精简蓝图+魅+环境+角色（%d 项）" % audit_items.size())
+	Check(int(counts.get("scene", 0)) >= 11, "Tier A（10 件）+ 主角幽灵共 11 个 CC0 3D 模型均已由 ArtRegistry 识别接管（当前 %d）" % int(counts.get("scene", 0)))
+	for pair in [
+		["belt", "belt"], ["swapper", "arm"], ["crystal", "crystal"],
+		["enemy", "normal"], ["enemy", "fast"], ["enemy", "armored"], ["enemy", "boss"],
+		["environment", "floor_tile"], ["environment", "altar"], ["environment", "pylon"],
+		["avatar", "player_ghost"],
+	]:
+		var inst := ArtRegistry.InstantiateVisual(String(pair[0]), String(pair[1]))
+		Check(bool(inst.get("ok", false)) and String(inst.get("mode", "")) == "scene", "3D 资产 %s/%s 成功实例化" % [pair[0], pair[1]])
+		if inst.has("root") and is_instance_valid(inst["root"]):
+			(inst["root"] as Node).free()
 	CheckEq(int(counts.get("ui_icons_total", 0)), GameData.Catalog().size(), "UI 图标自检覆盖全部目录项")
 	Check(ArtRegistry.FormatAuditReport().find("ArtRegistry") >= 0, "可读自检报告可格式化打印")
 
@@ -2860,12 +2872,136 @@ func Test_ArtRegistryAndHudLayers() -> void:
 	hud.SetLayerState(1, 3, true)
 	Check(hud._layer_bar != null and hud._layer_bar.visible, "多层关卡下 HUD 楼层切换条可见")
 	Check(hud._buttons.has("gantry") and hud._buttons.has("lifter") and hud._buttons.has("elevator"), "底部图纸栏已注册龙门机架 / 顶升机关 / 升降梯卡片")
-	sim.RemoveAt(Vector2i(8, 6), true, 1)
+	Check(not sim.HasEntityAt(Vector2i(8, 6), 1) and sim.DeckAt(Vector2i(8, 6), 1) != null, "第三夜开局升降梯出口 (8,6,1) 已是畅通空机架，不被初始鬼晶堵死")
 	hud.ShowInspector(Vector2i(8, 6), 1)
 	Check(hud._inspector.visible and hud._ins_name.text.find("龙门机架") >= 0, "选中高层空机架时详情面板正确展示龙门机架属性")
 	hud.free()
 	ArtRegistry.ClearCache()
 	ThemeFactory.ClearCache()
+
+
+func Test_V171CriticFixes() -> void:
+	# 1. 越界压力绝不翻倍魅王（Boss），WaveMath 与 SimWaves 口径一致
+	var boss_wave := {
+		"prep": 0.05,
+		"groups": [
+			{"count": 1, "interval": 0.1, "center_deg": 0, "arc_deg": 0, "hp": 360, "speed": 0.2, "armor": 0.2, "boss": true},
+			{"count": 2, "interval": 0.1, "center_deg": 180, "arc_deg": 0, "hp": 40, "speed": 0.5},
+		],
+	}
+	CheckEq(WaveMath.GroupCount(boss_wave["groups"][0], 3), 1, "WaveMath.GroupCount 对 Boss 组不受 bonus 翻倍")
+	CheckEq(WaveMath.GroupCount(boss_wave["groups"][1], 3), 5, "WaveMath.GroupCount 对普通组正确叠加 bonus")
+	CheckEq(WaveMath.Count(boss_wave, 3), 6, "WaveMath.Count 总数为 1 Boss + 5 普通魅 = 6")
+	var sw := SimWaves.new()
+	sw.Configure([boss_wave], 8.0)
+	var spawned_boss := 0
+	var spawned_normal := 0
+	for _i in 60:
+		var evs: Array = []
+		sw.Step(0.05, 1, evs, 3)
+		for d in evs:
+			if String(d.get("op", "")) == "spawn":
+				if bool(d.get("boss", false)):
+					spawned_boss += 1
+				else:
+					spawned_normal += 1
+	CheckEq(spawned_boss, 1, "SimWaves 实际只刷出 1 只 Boss（绝不翻倍）")
+	CheckEq(spawned_normal, 5, "SimWaves 普通魅按越界 bonus 刷出 5 只")
+
+	# 2. 越界空龙门机架计入 OutlawCount、扩地可收编、魅啃越界建筑绝不吞非越界鬼晶
+	var sim_ol := _new_sim_custom(_test_level(15, 15, {
+		"max_layers": 3,
+		"allow_outlaw": true,
+		"buildable": {"x": 5, "y": 5, "w": 5, "h": 5},
+		"outlaw_attack_time": 0.2,
+		"aggro_radius": 8.0,
+	}))
+	Check(bool(sim_ol.Build("deck", "gantry", Vector2i(4, 7), 0, 1).get("ok", false)), "在领地外建造 L1 龙门机架")
+	CheckEq(sim_ol.OutlawCount(), 1, "越界龙门机架正确计入 OutlawCount()")
+	Check(bool(sim_ol.Build("crystal", "crystal", Vector2i(4, 7), 0, 1).get("ok", false)), "在越界机架上放一颗鬼晶")
+	var cr_before := sim_ol.crystals.size()
+	sim_ol.SpawnEnemy(sim_ol.grid.CellToWorld(Vector2i(4, 7)), 50.0, 0.5)
+	_step_for(sim_ol, 1.0)
+	CheckEq(sim_ol.crystals.size(), cr_before, "魅啃拆越界机架时绝不吞噬台面上的非越界鬼晶")
+	Check(sim_ol.DeckAt(Vector2i(4, 7), 1) == null, "越界机架已被魅拆掉")
+	CheckEq(sim_ol.OutlawCount(), 0, "拆掉后越界计数归零")
+	Check(bool(sim_ol.Build("deck", "gantry", Vector2i(4, 7), 0, 1).get("ok", false)), "再建一座越界机架测试收编")
+	var exp_r := sim_ol.ExpandTerritory(1)
+	CheckEq(int(exp_r.get("annexed", 0)), 1, "扩地收编越界龙门机架计入 annexed")
+	CheckEq(sim_ol.OutlawCount(), 0, "收编后越界计数归零")
+
+	# 3. 锤鬼顶脚告警 / 推背绿勾、摆锤鬼慢推告警、装卸臂前后带诊断
+	var sim_pv := _new_sim_custom(_test_level(13, 13))
+	_spawn_ghost(sim_pv, "hammer", Vector2i(6, 6), 0)
+	var pv_ham_foot := sim_pv.PreviewPlacement("mechanism", "pusher", Vector2i(7, 6), 2)
+	var hft: Array = pv_ham_foot.get("targets", [])
+	Check(hft.size() == 1 and not bool(hft[0].get("good", true)), "顶锤鬼正前方脚部不再误报 good=true")
+	Check(String(pv_ham_foot.get("summary", "")).find("推倒") >= 0, "顶锤鬼脚部提示需从背后推倒")
+	var pv_ham_back := sim_pv.PreviewPlacement("mechanism", "pusher", Vector2i(5, 6), 0)
+	var hbt: Array = pv_ham_back.get("targets", [])
+	Check(hbt.size() == 1 and bool(hbt[0].get("good", false)), "从背后推锤鬼正确标记 good=true")
+	_spawn_ghost(sim_pv, "pendulum", Vector2i(6, 8), 0)
+	var pv_pend := sim_pv.PreviewPlacement("mechanism", "pusher", Vector2i(7, 8), 2)
+	var pt: Array = pv_pend.get("targets", [])
+	Check(pt.size() == 1 and not bool(pt[0].get("good", true)), "普通顶足慢推摆锤鬼正确标记 good=false")
+	sim_pv.Build("mechanism", "pusher", Vector2i(3, 6), 0)
+	sim_pv.Build("belt", "belt", Vector2i(3, 5), 1)
+	var pv_arm_ok := sim_pv.PreviewPlacement("swapper", "arm", Vector2i(3, 4), 1)
+	Check(bool(pv_arm_ok.get("front_belt", false)), "装卸臂朝向传送带时预览识别 front_belt=true")
+	var pv_arm_miss := sim_pv.PreviewPlacement("swapper", "arm", Vector2i(3, 4), 3)
+	Check(not bool(pv_arm_miss.get("front_belt", true)), "装卸臂背对传送带时预览识别 front_belt=false")
+
+	# 4. 摆锤鬼边界弹性回弹 + 试机无限补电（不限 3 颗）
+	var sim_b := _new_sim_custom(_test_level(13, 13))
+	sim_b.SetPrepHold(true)
+	for i in 5:
+		var cr := sim_b.Build("crystal", "crystal", Vector2i(2 + i, 2))
+		var c: SimCrystal = sim_b.crystals.get(int(cr.get("id", -1)))
+		if c != null:
+			c.charge = 0.0
+	var rf := sim_b.RefillLabCrystals()
+	CheckEq(int(rf.get("refilled", 0)), 5, "试机一键补电可充满全部 5 颗空晶（不再隐性截断为 3 颗）")
+	var pg := _spawn_ghost(sim_b, "pendulum", Vector2i(6, 6), 0)
+	pg.angle = 0.02
+	pg.angular_velocity = -4.0
+	pg.Step(0.05, 0.0, sim_b.events, 0.0, 0)
+	Check(pg.angular_velocity > 0.0, "摆锤鬼撞到下限角时弹性回弹而非归零止摆")
+
+	# 5. 第三夜开局升降梯畅通测试 + Codex 文案准确性
+	Check(Codex.GhostParsedLine("pendulum").find("1.15") >= 0, "摆锤鬼卡片振幅文案准确标示 1.15（与数据一致）")
+	var sim3 := _new_sim("03")
+	var sc := sim3.DebugSpawnChargedCrystal(Vector2i(7, 6), "crystal", 0)
+	Check(bool(sc.get("ok", false)) and bool(sim3.PickCrystal(Vector2i(7, 6), 0).get("ok", false)), "第三夜 (7,6,0) 空出可投放测试晶")
+	Check(bool(sim3.DropHeld(Vector2i(8, 6), 0).get("ok", false)), "把鬼晶放上第三夜起手升降梯 (8,6,0)")
+	_step_for(sim3, 2.5)
+	Check(String(sim3.CellEntity(Vector2i(8, 6), 1).get("kind", "")) == Sim.KIND_CRYSTAL, "第三夜起手升降梯出口畅通，鬼晶顺利升抵 L1 台面")
+
+	# 6. 动态提示响应（第一夜试机放机关后立刻切 no_power，不再卡死在 lab_prep）
+	var sim1 := _new_sim("01")
+	sim1.SetPrepHold(true)
+	Check(sim1.CurrentHintText().find("试机阶段") >= 0, "第一夜开局显示试机提示")
+	sim1.Build("mechanism", "pusher", Vector2i(4, 8), 2)
+	Check(sim1.CurrentHintText().find("鬼晶") >= 0, "第一夜放入未通电机关后动态切至插晶提示（不被地上满晶误判已通电）")
+
+	# 7. HUD 下一波预告条、探针零重叠、详情关闭信号、第三夜通关不重复按钮、手记防裁切
+	var hud := Hud.new()
+	add_child(hud)
+	hud.Bind(sim3)
+	hud.HideIntro()
+	hud.Refresh(0.016)
+	Check(hud._wave_preview_panel != null and hud._wave_preview_panel.visible, "准备期显示下一波常驻预告条")
+	Check(hud._probe_panel.offset_bottom < hud._held_panel.offset_top, "场强探针条位于手持槽上方，绝不重叠")
+	var closed_emitted := [false]
+	hud.InspectorClosed.connect(func(): closed_emitted[0] = true)
+	hud.ShowInspector(Vector2i(8, 6), 1)
+	hud.HideInspector()
+	hud.InspectorClosed.emit()
+	Check(closed_emitted[0], "详情面板关闭发出 InspectorClosed 信号")
+	sim3._win()
+	Check(hud._overlay_button.text.find("无尽") >= 0 and not hud._overlay_endless_btn.visible, "第三夜通关弹窗主按钮直入无尽，不出现两个重复重开按钮")
+	hud._codex_panel.Open("discoveries")
+	Check(hud._codex_panel._panel.custom_minimum_size.y <= 605.0, "工场手记面板高度自适应 647px 视口不裁切")
+	hud.free()
 
 
 # ---------------------------------------------------------------------------

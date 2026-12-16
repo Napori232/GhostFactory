@@ -17,6 +17,8 @@ var _hovered: bool = false
 var _disabled: bool = false
 var _intel_stage: int = -1
 var _accent: Color = Palette.GHOST
+var _last_style_key: String = ""
+var _last_sync_key: String = ""
 
 var _bold: Font
 var _mono: Font
@@ -196,6 +198,10 @@ func IsSelected() -> bool:
 
 ## 实时同步造价、解锁态、预算可买态与渐进规则解析阶段；升阶时自动播扫光动效。
 func SyncState(def: Dictionary, cost: int, unlocked: bool, can_afford: bool, lock_wave: int, intel_stage: int) -> void:
+	var sync_key := "%d|%d|%d|%d|%d" % [cost, int(unlocked), int(can_afford), lock_wave, intel_stage]
+	if sync_key == _last_sync_key:
+		return
+	_last_sync_key = sync_key
 	var prev_stage := _intel_stage
 	_disabled = not unlocked or not can_afford
 	_intel_stage = intel_stage
@@ -244,6 +250,10 @@ func SyncState(def: Dictionary, cost: int, unlocked: bool, can_afford: bool, loc
 
 
 func _refresh_style() -> void:
+	var skey := "%d|%d|%d|%s" % [int(_selected), int(_disabled), int(_hovered), _accent.to_html(false)]
+	if skey == _last_style_key:
+		return
+	_last_style_key = skey
 	var sb := StyleBoxFlat.new()
 	if _selected:
 		sb.bg_color = Color(0.068, 0.195, 0.215, 0.98)
@@ -324,22 +334,22 @@ static func _tool_brief(k: String, def: Dictionary) -> String:
 			var eff := String(def.get("effect", "push"))
 			match eff:
 				"push":
-					return "顶脚扶正 / 推背击倒"
+					return "顶脚/推背"
 				"crank":
-					return "长臂一杆同时顶两鬼"
+					return "一杆顶两鬼"
 				"lift":
-					return "穿架垂直顶升上层鬼"
+					return "穿架顶上层"
 			return String(def.get("role", "插晶供电"))
 		"deck":
-			return "架空二/三层 · 不占底层"
+			return "架空二/三层"
 		"belt":
 			if int(def.get("vertical", 0)) > 0:
-				return "垂直提晶送上高一层"
-			return "单向运晶 · 按住拖拽连铺"
+				return "垂直升晶"
+			return "拖铺单向带"
 		"swapper":
-			return "前带取满晶 · 背后吐空晶"
+			return "前取后吐晶"
 		"crystal":
-			return "容 %.0f 鬼能 · 循环充放" % float(def.get("capacity", 5.0))
+			return "容%.0f能循环" % float(def.get("capacity", 5.0))
 	return String(def.get("role", ""))
 
 

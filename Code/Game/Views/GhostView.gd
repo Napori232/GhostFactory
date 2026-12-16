@@ -110,7 +110,9 @@ func _build(g: SimGhost) -> void:
 			_build_lean(body_color, body_size)
 			_stand_emission = 0.45
 
-	_build_foot(body_color)
+	# 只有「顶脚立正」型鬼才画发光翡翠脚垫，避免给接力鬼/锤鬼/摆锤鬼制造误导
+	if g.IsTiltLike():
+		_build_foot(body_color)
 	_build_ring(glow_color)
 	_build_buff_ring()
 

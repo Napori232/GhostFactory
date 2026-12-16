@@ -176,7 +176,7 @@ func Step(dt: float, alive: int, out: Array, bonus: int = 0) -> void:
 		while group < groups.size() and guard < 64:
 			guard += 1
 			var grp: Dictionary = groups[group]
-			var count := maxi(1, int(grp.get("count", 1))) + maxi(0, bonus)
+			var count := WaveMath.GroupCount(grp, bonus)
 			var interval := maxf(0.02, float(grp.get("interval", 1.0)))
 			if spawned >= count:
 				group += 1

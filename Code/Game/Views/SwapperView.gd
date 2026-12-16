@@ -36,6 +36,8 @@ func _build(s: SimSwapper) -> void:
 		_arm = sockets.get("ArmPivot", art.get("pivot")) as Node3D
 		_art_anim = art.get("anim") as AnimationPlayer
 		_art_glow_mats = art.get("glow_mats", [])
+		if _is_belt:
+			_build_port_indicators(0.08, 0.66)
 		return
 
 	var base := MeshInstance3D.new()
@@ -48,25 +50,7 @@ func _build(s: SimSwapper) -> void:
 
 	# 装卸臂：正前方（+Z）青色来料人字箭 + 背后（-Z）琥珀色回程吐料条，俯视远看也清晰分明
 	if _is_belt:
-		var bh := float(base_arr[1])
-		var intake_mat := Palette.Glow(Palette.ACCENT, 1.85)
-		var wm := BoxMesh.new()
-		wm.size = Vector3(0.28, 0.045, 0.075)
-		for side in [-1.0, 1.0]:
-			var w := MeshInstance3D.new()
-			w.mesh = wm
-			w.material_override = intake_mat
-			w.position = Vector3(0.10 * side, bh + 0.03, float(base_arr[2]) * 0.48)
-			w.rotation.y = 0.66 * side
-			add_child(w)
-
-		var out_bar := MeshInstance3D.new()
-		var om := BoxMesh.new()
-		om.size = Vector3(0.46, 0.045, 0.11)
-		out_bar.mesh = om
-		out_bar.material_override = Palette.Glow(Palette.WARN, 1.55)
-		out_bar.position = Vector3(0, bh + 0.03, -float(base_arr[2]) * 0.48)
-		add_child(out_bar)
+		_build_port_indicators(float(base_arr[1]), float(base_arr[2]))
 
 	var post := MeshInstance3D.new()
 	var post_mesh := CylinderMesh.new()
@@ -103,6 +87,29 @@ func _build(s: SimSwapper) -> void:
 	claw.material_override = _claw_mat
 	claw.position = Vector3(0, 0, arm_len)
 	_arm.add_child(claw)
+
+
+func _build_port_indicators(bh: float, depth: float) -> void:
+	var intake_mat := Palette.Glow(Palette.ACCENT, 1.85)
+	var wm := BoxMesh.new()
+	wm.size = Vector3(0.28, 0.045, 0.075)
+	for side in [-1.0, 1.0]:
+		var w := MeshInstance3D.new()
+		w.mesh = wm
+		w.material_override = intake_mat
+		w.position = Vector3(0.10 * side, bh + 0.03, depth * 0.48)
+		w.rotation.y = 0.66 * side
+		w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(w)
+
+	var out_bar := MeshInstance3D.new()
+	var om := BoxMesh.new()
+	om.size = Vector3(0.46, 0.045, 0.11)
+	out_bar.mesh = om
+	out_bar.material_override = Palette.Glow(Palette.WARN, 1.55)
+	out_bar.position = Vector3(0, bh + 0.03, -depth * 0.48)
+	out_bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(out_bar)
 
 
 func Sync(sim: Sim, now: float, _dt: float) -> void:

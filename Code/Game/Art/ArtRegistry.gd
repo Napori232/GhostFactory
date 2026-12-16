@@ -152,7 +152,12 @@ static func InstantiateVisual(category: String, id: String, fallback_height: flo
 		else:
 			pivot.add_child(inst3)
 		anim_player = _find_anim_player(inst3)
+		if anim_player != null:
+			var amap: Variant = ov.get("anim_map", {})
+			if amap is Dictionary and not (amap as Dictionary).is_empty():
+				anim_player.set_meta("anim_map", amap)
 		_collect_sockets(inst3, sockets)
+		_apply_override_material(inst3, ov, glow_mats)
 		_collect_glow_materials(inst3, glow_mats)
 	elif mode == "sprite":
 		var tex := _load_texture(path)
@@ -242,15 +247,23 @@ static func LoadAudio(sfx_name: String) -> AudioStream:
 	return null
 
 
-## 若美术模型自带 AnimationPlayer 且包含目标动画名，则安全触发播放。
+## 若美术模型自带 AnimationPlayer 且包含目标动画名（支持 Data/art.json 的 anim_map 别名），则安全触发播放。
 static func PlayAnim(anim: AnimationPlayer, anim_name: String, force: bool = false) -> bool:
 	if anim == null or not is_instance_valid(anim):
 		return false
-	if not anim.has_animation(anim_name):
+	var target := anim_name
+	if not anim.has_animation(target) and anim.has_meta("anim_map"):
+		var amap: Variant = anim.get_meta("anim_map")
+		if amap is Dictionary and (amap as Dictionary).has(anim_name):
+			target = String((amap as Dictionary)[anim_name])
+	if not anim.has_animation(target):
 		return false
-	if not force and anim.is_playing() and anim.current_animation == anim_name:
+	var ares := anim.get_animation(target)
+	if ares != null and ares.loop_mode == Animation.LOOP_NONE:
+		ares.loop_mode = Animation.LOOP_LINEAR
+	if not force and anim.is_playing() and anim.current_animation == target:
 		return true
-	anim.play(anim_name)
+	anim.play(target)
 	return true
 
 
@@ -387,6 +400,109 @@ static func _collect_sockets(root: Node, out: Dictionary) -> void:
 		_collect_sockets(child, out)
 
 
+## 按 Data/art.json 的 "material" 规范统一外部低模的暗底哑光、金属度、Rim 描边与发光通道，消除多源拼凑感。
+static func _apply_override_material(root: Node, ov: Dictionary, glow_mats: Array) -> void:
+	var mcfg: Variant = ov.get("material", {})
+	if not (mcfg is Dictionary) or (mcfg as Dictionary).is_empty():
+		return
+	var cfg: Dictionary = mcfg
+	var mode := String(cfg.get("mode", "tint"))
+	var has_rough := cfg.has("roughness")
+	var rough := float(cfg.get("roughness", 0.84))
+	var has_metal := cfg.has("metallic")
+	var metal := float(cfg.get("metallic", 0.15))
+	var has_tint := cfg.has("tint")
+	var tint_col := Color(String(cfg.get("tint", "#ffffff"))) if has_tint else Color.WHITE
+	var has_albedo := cfg.has("albedo")
+	var albedo_col := Color(String(cfg.get("albedo", "#121822"))) if has_albedo else Color.WHITE
+	var has_rim := cfg.has("rim_color")
+	var rim_col := Color(String(cfg.get("rim_color", "#c73d6b"))) if has_rim else Color.WHITE
+	var rim_amt := float(cfg.get("rim", 0.9))
+	var has_emis := cfg.has("emission")
+	var emis_col := Color(String(cfg.get("emission", "#4fd6c0"))) if has_emis else Color.BLACK
+	var emis_energy := float(cfg.get("emission_energy", 0.45))
+	var alpha_val := float(cfg.get("alpha", 1.0))
+	var glow_target := bool(cfg.get("glow_target", false))
+	var cast_shadow := bool(cfg.get("cast_shadow", true))
+	var shared_override: StandardMaterial3D = null
+	if mode == "override" or mode == "crystal":
+		shared_override = StandardMaterial3D.new()
+		shared_override.albedo_color = Color(albedo_col.r, albedo_col.g, albedo_col.b, alpha_val)
+		if alpha_val < 0.99:
+			shared_override.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		shared_override.roughness = rough
+		shared_override.metallic = metal
+		if has_rim:
+			shared_override.rim_enabled = true
+			shared_override.rim = rim_amt
+			shared_override.rim_tint = 0.65
+			shared_override.emission_enabled = true
+			shared_override.emission = rim_col
+			shared_override.emission_energy_multiplier = emis_energy
+		elif has_emis:
+			shared_override.emission_enabled = true
+			shared_override.emission = emis_col
+			shared_override.emission_energy_multiplier = emis_energy
+		if glow_target and not glow_mats.has(shared_override):
+			glow_mats.append(shared_override)
+	_apply_mat_recursive(root, mode, shared_override, has_tint, tint_col, has_rough, rough, has_metal, metal, has_rim, rim_col, rim_amt, has_emis, emis_col, emis_energy, glow_target, cast_shadow, glow_mats)
+
+
+static func _apply_mat_recursive(
+	node: Node,
+	mode: String,
+	shared_override: StandardMaterial3D,
+	has_tint: bool,
+	tint_col: Color,
+	has_rough: bool,
+	rough: float,
+	has_metal: bool,
+	metal: float,
+	has_rim: bool,
+	rim_col: Color,
+	rim_amt: float,
+	has_emis: bool,
+	emis_col: Color,
+	emis_energy: float,
+	glow_target: bool,
+	cast_shadow: bool,
+	glow_mats: Array,
+) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if not cast_shadow:
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if shared_override != null:
+			mi.material_override = shared_override
+		elif mode == "tint":
+			var src_mat := mi.get_active_material(0)
+			var dup: StandardMaterial3D = null
+			if src_mat is StandardMaterial3D:
+				dup = (src_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+			else:
+				dup = StandardMaterial3D.new()
+			dup.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+			if has_tint:
+				dup.albedo_color = dup.albedo_color * tint_col
+			if has_rough:
+				dup.roughness = rough
+			if has_metal:
+				dup.metallic = metal
+			if has_rim:
+				dup.rim_enabled = true
+				dup.rim = rim_amt
+				dup.rim_tint = 0.55
+			if has_emis:
+				dup.emission_enabled = true
+				dup.emission = emis_col
+				dup.emission_energy_multiplier = emis_energy
+			mi.material_override = dup
+			if glow_target and not glow_mats.has(dup):
+				glow_mats.append(dup)
+	for child in node.get_children():
+		_apply_mat_recursive(child, mode, shared_override, has_tint, tint_col, has_rough, rough, has_metal, metal, has_rim, rim_col, rim_amt, has_emis, emis_col, emis_energy, glow_target, cast_shadow, glow_mats)
+
+
 static func _collect_glow_materials(root: Node, out: Array) -> void:
 	if root is MeshInstance3D:
 		var mi := root as MeshInstance3D
@@ -397,7 +513,10 @@ static func _collect_glow_materials(root: Node, out: Array) -> void:
 			if mat is StandardMaterial3D:
 				var dup := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
 				dup.emission_enabled = true
+				if dup.emission == Color.BLACK:
+					dup.emission = Palette.ACCENT
 				mi.material_override = dup
-				out.append(dup)
+				if not out.has(dup):
+					out.append(dup)
 	for child in root.get_children():
 		_collect_glow_materials(child, out)

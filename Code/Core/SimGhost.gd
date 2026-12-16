@@ -381,11 +381,11 @@ func _apply_gravity(torque: float, dt: float) -> void:
 	if angle <= 0.0:
 		angle = 0.0
 		if angular_velocity < 0.0:
-			angular_velocity = 0.0
+			angular_velocity = -angular_velocity * 0.72 if IsOscillate() else 0.0
 	if angle >= PI * 0.5:
 		angle = PI * 0.5
 		if angular_velocity > 0.0:
-			angular_velocity = 0.0
+			angular_velocity = -angular_velocity * 0.72 if IsOscillate() else 0.0
 
 
 ## 每 tick 的计时器（Sim 对所有鬼调用）。

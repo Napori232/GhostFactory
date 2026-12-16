@@ -133,7 +133,7 @@ var _title_label: Label
 var _lead_label: Label
 var _why_label: Label
 var _task_box: VBoxContainer
-var _keys_row: HBoxContainer
+var _keys_row: HFlowContainer
 var _progress_btns: Array = []
 var _prev_btn: Button
 var _next_btn: Button
@@ -311,8 +311,9 @@ func _build_card() -> void:
 	_why_label.custom_minimum_size = Vector2(316.0, 0.0)
 	why_panel.add_child(_why_label)
 
-	_keys_row = HBoxContainer.new()
-	_keys_row.add_theme_constant_override("separation", 5)
+	_keys_row = HFlowContainer.new()
+	_keys_row.add_theme_constant_override("h_separation", 5)
+	_keys_row.add_theme_constant_override("v_separation", 4)
 	col.add_child(_keys_row)
 
 	_night1_btn = Button.new()
