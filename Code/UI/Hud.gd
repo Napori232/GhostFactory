@@ -32,6 +32,7 @@ signal TutorialNextRequested
 signal TutorialPrevRequested
 signal TutorialStepJumpRequested(step: int)
 signal TutorialGoNight1Requested
+signal TutorialAutoAssistRequested
 signal DebugToggleRequested
 signal DebugFlagChanged(key: String, enabled: bool)
 signal DebugActionRequested(action: String, payload: Variant)
@@ -44,6 +45,8 @@ signal PlanModeRequested
 signal DismantleModeRequested
 signal LayerSelected(layer: int)
 signal LayerSliceToggled
+signal UpgradeRequested(upgrade_id: String)
+signal SummonBossRequested
 signal VolumeChanged(linear: float)
 signal MuteToggled(muted: bool)
 signal ShakeToggled(enabled: bool)
@@ -58,21 +61,34 @@ var _display: Font
 var _mono: Font
 
 var _title_label: Label
+var _wave_stat_caption: Label
 var _wave_value: Label
 var _countdown_value: Label
 var _wave_cd_box: Control
 var _skip_prep_button: Button
 var _lab_refill_btn: Button
+var _budget_stat_caption: Label
 var _budget_value: Label
 var _res_top_value: Label
 var _res_top_box: Control
+var _scale_box: Control
+var _scale_value: Label
+var _breach_widget: Control
+var _breach_sep: Control
 var _dots: Array = []
 var _speed_button: Button
 var _pause_button: Button
+var _upgrade_toggle_btn: Button
 var _dismantle_button: Button
 var _dismantle_mode: bool = false
 var _view_button: Button
+var _help_button: Button
 var _menu_button: Button
+var _pause_glyph: _HudGlyph
+var _dismantle_glyph: _HudGlyph
+var _upgrade_glyph: _HudGlyph
+var _upg_badge_dot: ColorRect
+var _layer_slice_glyph: _HudGlyph
 
 var _outlaw_box: Control
 var _outlaw_value: Label
@@ -82,8 +98,14 @@ var _wave_preview_style: StyleBoxFlat
 
 var _buttons: Dictionary = {}
 var _button_kinds: Dictionary = {}
+var _deck_box: HBoxContainer
 var _level_unlock_wave: Dictionary = {}
 var _hint_label: Label
+var _formula_panel: PanelContainer
+var _formula_label: Label
+var _hovered_kind: String = ""
+var _hovered_type_id: String = ""
+var _selected_kind: String = ""
 var _held_slot: HeldSlot
 var _held_panel: PanelContainer
 var _probe_panel: PanelContainer
@@ -91,16 +113,25 @@ var _probe_label: Label
 var _build_bar: PanelContainer
 var _right_panel: PanelContainer
 var _hint_panel: PanelContainer
-var _top_panel: PanelContainer
+var _top_panel: Control
+var _build_wrap: CenterContainer
 var _eye_bar: PanelContainer
 var _lab_bar: PanelContainer
 var _layer_bar: PanelContainer
-var _layer_buttons: Array = []
+var _layer_prev_btn: Button
+var _layer_next_btn: Button
+var _layer_label: Label
 var _layer_slice_btn: Button
 var _active_layer: int = 0
 var _max_layers: int = 1
 var _layer_slice: bool = false
 var _selected_type_id: String = ""
+
+var _upgrade_panel: PanelContainer
+var _upgrade_panel_open: bool = false
+var _upgrade_cards: Dictionary = {}   # id -> {lvl: Label, btn: Button, card: PanelContainer}
+var _last_boss_btn_state: String = ""
+var _last_upg_highlight: bool = false
 
 var _reticle: Control
 var _reticle_ticks: Array = []
@@ -167,12 +198,16 @@ var _menu_vol_slider: HSlider
 var _menu_vol_label: Label
 var _menu_mute_check: CheckButton
 var _menu_shake_check: CheckButton
+var _menu_rollback_btn: Button
+var _menu_resume_btn: Button
+var _menu_restart_btn: Button
 
 var _last_budget: int = -1
 var _last_wave_idx: int = -1
 var _last_held_vis: bool = false
 var _armor_taught: bool = false
 
+var _toast_wrap: CenterContainer
 var _toast_panel: PanelContainer
 var _toast: Label
 var _toast_t: float = 0.0
@@ -212,10 +247,12 @@ func Bind(sim_ref: Sim, codex_ref: Codex = null, meta_ref: Dictionary = {}) -> v
 	_build_wave_preview()
 	_build_hidden_compat_stubs()
 	_build_hint()
+	_build_formula_banner()
 	_build_probe()
 	_build_bottom_bar()
 	_build_held_slot()
 	_build_inspector()
+	_build_upgrade_panel()
 	_build_layer_bar()
 	_build_reticle()
 	_build_plan_bar()
@@ -240,7 +277,14 @@ func Bind(sim_ref: Sim, codex_ref: Codex = null, meta_ref: Dictionary = {}) -> v
 	sim.events.ResonanceBurst.connect(_on_resonance_burst)
 	sim.events.TerritoryExpanded.connect(_on_territory_expanded)
 	sim.events.OutlawRazed.connect(_on_outlaw_razed)
+	sim.events.UpgradePurchased.connect(_on_upgrade_purchased)
+	sim.events.LayersExpanded.connect(_on_layers_expanded)
+	sim.events.TierAdvanced.connect(_on_tier_advanced)
+	sim.events.TierBossSummoned.connect(_on_tier_boss_summoned)
+	sim.events.TierBossRetreated.connect(_on_tier_boss_retreated)
+	sim.events.BlueprintsUnlocked.connect(_on_blueprints_unlocked)
 
+	_upgrade_panel_open = false
 	_on_hint_changed(sim.CurrentHintText())
 
 
@@ -297,36 +341,81 @@ func SetLayerState(active_layer: int, max_layers: int, slice_mode: bool) -> void
 func Refresh(dt: float) -> void:
 	if sim == null:
 		return
-	var total := maxi(1, sim.waves.defs.size())
-	var current := clampi(sim.waves.next_index + 1, 1, total)
-	if sim.IsEndless():
-		_wave_value.text = "无尽 %d" % current
-		_wave_value.add_theme_color_override("font_color", Palette.WARN)
-	else:
-		_wave_value.text = "%d/%d" % [current, total]
-
+	var is_inc := sim.incremental
 	var is_prep := sim.waves.state == SimWaves.PREP and sim.run_state == Sim.PLAYING
 	var is_lab := sim.IsLabPrep()
-	var wave_tip := ""
-	if is_lab:
-		_countdown_value.text = "试机中"
-		_countdown_value.add_theme_color_override("font_color", Palette.WARN)
-		wave_tip = "试机实验阶段（物理实时运转，魅暂不刷出）\n下一波预告：\n" + _next_wave_text()
-	elif is_prep:
-		_countdown_value.text = "%ds" % int(ceil(sim.waves.time_to_wave))
-		_countdown_value.add_theme_color_override("font_color", Palette.TEXT)
-		wave_tip = "下一波预告：\n" + _next_wave_text()
+	var current_metric := sim.tier if is_inc else clampi(sim.waves.next_index + 1, 1, maxi(1, sim.waves.defs.size()))
+
+	if _breach_widget != null:
+		_breach_widget.visible = not is_inc
+	if _breach_sep != null:
+		_breach_sep.visible = not is_inc
+	if _scale_box != null:
+		_scale_box.visible = is_inc
+	if _scale_value != null and is_inc:
+		_scale_value.text = "%d×%d · %d层" % [sim.grid.build_rect.size.x, sim.grid.build_rect.size.y, sim.grid.max_layers]
+	if _wave_stat_caption != null:
+		_wave_stat_caption.text = "阶层" if is_inc else "波次"
+	if _budget_stat_caption != null:
+		_budget_stat_caption.text = "魂币" if is_inc else "预算"
+
+	if is_inc:
+		_wave_value.text = _roman_tier(sim.tier)
+		_wave_value.add_theme_color_override("font_color", Palette.WARN)
+		var boss_ready := sim.CanSummonTierBoss()
+		var boss_fighting := sim.boss_active_id >= 0
+		if _countdown_value != null:
+			_countdown_value.visible = false
+		if _lab_refill_btn != null:
+			_lab_refill_btn.visible = false
+		if _skip_prep_button != null:
+			_skip_prep_button.visible = true
+			if boss_fighting:
+				_skip_prep_button.text = "⚔ 交战中"
+				_skip_prep_button.disabled = true
+				_skip_prep_button.tooltip_text = "第 %d 阶魅王交战中" % sim.tier
+				_apply_boss_button_style("fighting")
+			elif boss_ready:
+				_skip_prep_button.text = "⚔ 魅王"
+				_skip_prep_button.disabled = false
+				_skip_prep_button.tooltip_text = "点击或按 F 召唤第 %d 阶魅王" % sim.tier
+				_apply_boss_button_style("ready")
+			else:
+				_skip_prep_button.text = "⚔ %d/%d" % [mini(sim.tier_kills, sim.tier_goal), sim.tier_goal]
+				_skip_prep_button.disabled = true
+				_skip_prep_button.tooltip_text = "再消灭 %d 只魅可挑战第 %d 阶魅王" % [maxi(0, sim.tier_goal - sim.tier_kills), sim.tier]
+				_apply_boss_button_style("locked")
 	else:
-		_countdown_value.text = "交战 %d" % sim.enemies.size()
-		_countdown_value.add_theme_color_override("font_color", Palette.DANGER.lightened(0.15))
-		wave_tip = "交战中 · 场上剩余 %d 只魅" % sim.enemies.size()
-	if _wave_cd_box != null:
-		_wave_cd_box.tooltip_text = wave_tip
-	if _skip_prep_button != null:
-		_skip_prep_button.visible = is_prep and (is_lab or sim.waves.time_to_wave > 0.5)
-		_skip_prep_button.text = "开始守夜 (F)" if (is_lab and sim.waves.next_index == 0) else "开波 (F)"
-	if _lab_refill_btn != null:
-		_lab_refill_btn.visible = is_lab and sim.waves.next_index == 0
+		var total := maxi(1, sim.waves.defs.size())
+		var current := clampi(sim.waves.next_index + 1, 1, total)
+		if sim.IsEndless():
+			_wave_value.text = "无尽 %d" % current
+			_wave_value.add_theme_color_override("font_color", Palette.WARN)
+		else:
+			_wave_value.text = "%d/%d" % [current, total]
+			_wave_value.add_theme_color_override("font_color", Palette.TEXT)
+		var wave_tip := ""
+		if is_lab:
+			_countdown_value.text = "试机中"
+			_countdown_value.add_theme_color_override("font_color", Palette.WARN)
+			wave_tip = "试机实验阶段（物理实时运转，魅暂不刷出）\n下一波预告：\n" + _next_wave_text()
+		elif is_prep:
+			_countdown_value.text = "%ds" % int(ceil(sim.waves.time_to_wave))
+			_countdown_value.add_theme_color_override("font_color", Palette.TEXT)
+			wave_tip = "下一波预告：\n" + _next_wave_text()
+		else:
+			_countdown_value.text = "交战 %d" % sim.enemies.size()
+			_countdown_value.add_theme_color_override("font_color", Palette.DANGER.lightened(0.15))
+			wave_tip = "交战中 · 场上剩余 %d 只魅" % sim.enemies.size()
+		if _wave_cd_box != null:
+			_wave_cd_box.tooltip_text = wave_tip
+		if _skip_prep_button != null:
+			_skip_prep_button.disabled = false
+			_skip_prep_button.visible = is_prep and (is_lab or sim.waves.time_to_wave > 0.5)
+			_skip_prep_button.text = "开始守夜 (F)" if (is_lab and sim.waves.next_index == 0) else "开波 (F)"
+			_apply_boss_button_style("classic")
+		if _lab_refill_btn != null:
+			_lab_refill_btn.visible = is_lab and sim.waves.next_index == 0
 
 	var new_budget := sim.economy.budget
 	_budget_value.text = str(new_budget)
@@ -335,9 +424,9 @@ func Refresh(dt: float) -> void:
 		UiMotion.ValuePulse(_budget_value, flash, Palette.ACCENT, 1.16, 0.26)
 	_last_budget = new_budget
 
-	if _last_wave_idx >= 0 and current != _last_wave_idx:
-		UiMotion.ValuePulse(_wave_value, Palette.WARN, Palette.TEXT, 1.15, 0.28)
-	_last_wave_idx = current
+	if _last_wave_idx >= 0 and current_metric != _last_wave_idx:
+		UiMotion.ValuePulse(_wave_value, Palette.WARN, Palette.WARN if is_inc else Palette.TEXT, 1.15, 0.28)
+	_last_wave_idx = current_metric
 
 	# 顶栏紧凑场强读数（替代旧版 250px 右栏，零遮挡）
 	if _res_top_value != null:
@@ -376,9 +465,12 @@ func Refresh(dt: float) -> void:
 	if boss != null:
 		_boss_bar.max_value = boss.max_hp
 		_boss_bar.value = boss.hp
-		_boss_label.text = "魅王  %d / %d" % [int(ceil(boss.hp)), int(boss.max_hp)]
+		if is_inc:
+			_boss_label.text = "第 %d 阶魅王  %d / %d  (清场抗性 %.1f)" % [boss.tier, int(ceil(boss.hp)), int(boss.max_hp), boss.clear_resist]
+		else:
+			_boss_label.text = "魅王  %d / %d" % [int(ceil(boss.hp)), int(boss.max_hp)]
 	if _wave_preview_panel != null and _wave_preview_label != null:
-		var show_wp := is_prep and not IsIntroVisible() and not IsModalOpen() and not _plan_mode \
+		var show_wp := not is_inc and is_prep and not IsIntroVisible() and not IsModalOpen() and not _plan_mode \
 			and not _boss_panel.visible and (debug_panel == null or not debug_panel.IsOpen())
 		_wave_preview_panel.visible = show_wp
 		if show_wp:
@@ -389,8 +481,17 @@ func Refresh(dt: float) -> void:
 			if _wave_preview_style != null:
 				_wave_preview_style.border_color = wcol
 
-	_pause_button.text = "继续" if sim.paused else "暂停"
+	if _upgrade_toggle_btn != null:
+		_upgrade_toggle_btn.visible = is_inc and not IsIntroVisible()
+	if is_inc:
+		_refresh_upgrade_panel()
 
+	if _pause_glyph != null:
+		_pause_glyph.SetKind("play" if sim.paused else "pause", Palette.WARN if sim.paused else Palette.ACCENT)
+	else:
+		_pause_button.text = "继续" if sim.paused else "暂停"
+
+	var visible_cards := 0
 	for type_id in _buttons:
 		var card: BlueprintCard = _buttons[type_id]
 		var kind := String(_button_kinds.get(type_id, "ghost"))
@@ -398,16 +499,26 @@ func Refresh(dt: float) -> void:
 		var unlocked := sim.economy.IsUnlocked(type_id)
 		var in_pool := _level_unlock_wave.has(type_id)
 		var lock_wave := int(_level_unlock_wave.get(type_id, 0))
-		card.visible = unlocked or in_pool
+		# 增量立体城邦模式：一点点解锁、一点点露出来，绝不上来塞满一排灰锁卡！
+		card.visible = unlocked if is_inc else (unlocked or in_pool)
+		if card.visible:
+			visible_cards += 1
 		var def := GameData.DefinitionFor(kind, type_id)
 		var stage := 2
 		if kind == "ghost" and _codex != null:
 			stage = _codex.GhostIntelStage(type_id)
-		card.SyncState(def, cost, unlocked, sim.CanAffordBuild(kind, type_id), lock_wave, stage)
-		var lock_note := (" · 第%d波解锁" % lock_wave) if (not unlocked and lock_wave > 0) else ""
+		card.SyncState(def, cost, unlocked, sim.CanAffordBuild(kind, type_id), lock_wave, stage, "阶" if is_inc else "波", sim.upg_crystal_cap_bonus if kind == "crystal" else 0.0)
+		var lock_note := ""
+		if not unlocked and lock_wave > 0:
+			lock_note = (" · 第%d阶解锁" % lock_wave) if is_inc else (" · 第%d波解锁" % lock_wave)
 		card.tooltip_text = "%s（造价 %d%s）\n%s" % [
 			String(def.get("name", type_id)), cost, lock_note, _stats_line(kind, def),
 		]
+	var compact_deck := visible_cards >= 10
+	if _deck_box != null:
+		_deck_box.add_theme_constant_override("separation", 5 if compact_deck else 10)
+	for type_id in _buttons:
+		(_buttons[type_id] as BlueprintCard).SetCompact(compact_deck)
 
 	if _plan_preview != null and _plan_mode:
 		_plan_preview.text = "下一波：" + _next_wave_text().replace("\n", " · ")
@@ -423,23 +534,29 @@ func Refresh(dt: float) -> void:
 			UiMotion.PopIn(_held_panel, 0.20, 0.90, 8.0)
 		_last_held_vis = show_held
 	if _hint_panel != null:
+		var tut_on := tutorial_guide != null and tutorial_guide.IsActive()
+		_refresh_formula_banner(tut_on)
+		var formula_bottom := _formula_panel != null and _formula_panel.visible and not tut_on
+		# 增量主模式告别铺满底部的网页说明条，只留给经典夹具兼容
+		_hint_panel.visible = (not is_inc) and (not IsIntroVisible()) and (not tut_on) and (not formula_bottom)
 		_hint_panel.offset_left = 304.0 if (_held_panel != null and _held_panel.visible) else 8.0
+		_hint_panel.offset_right = -346.0 if (_layer_bar != null and _layer_bar.visible and not is_inc) else -8.0
 
 	if _inspector.visible:
 		_refresh_inspector()
 	if _eye_mode:
 		_refresh_gaze()
 
-	if _toast_panel != null and _toast_panel.visible:
-		var top_y := 74.0
+	if _toast_panel != null and _toast_panel.visible and _toast_wrap != null:
+		var top_y := 14.0 if is_inc else 78.0
 		if _plan_bar != null and _plan_bar.visible:
 			top_y = 148.0
 		elif _boss_panel != null and _boss_panel.visible:
-			top_y = 132.0
+			top_y = 82.0 if is_inc else 136.0
 		elif _wave_preview_panel != null and _wave_preview_panel.visible:
-			top_y = 96.0
-		_toast_panel.offset_top = top_y
-		_toast_panel.offset_bottom = top_y + 36.0
+			top_y = 104.0
+		_toast_wrap.offset_top = top_y
+		_toast_wrap.offset_bottom = top_y + 34.0
 	if _toast_t > 0.0:
 		_toast_t -= dt
 		_toast_panel.modulate.a = clampf(_toast_t / 0.4, 0.0, 1.0)
@@ -448,21 +565,19 @@ func Refresh(dt: float) -> void:
 
 	if _tut_button != null:
 		_tut_t += dt
-		_tut_button.modulate = Color(1, 1, 1, 0.78 + 0.22 * (0.5 + 0.5 * sin(_tut_t * 5.0)))
+		_tut_button.modulate = Color(1, 1, 1, 0.80 + 0.20 * (0.5 + 0.5 * sin(_tut_t * 5.0)))
 	if tutorial_guide != null:
 		tutorial_guide.Tick(dt)
-		var tut_exp := tutorial_guide.IsExpanded()
-		if _inspector != null:
-			var ix := 390.0 if tut_exp else 12.0
-			if absf(_inspector.offset_left - ix) > 1.0:
-				_inspector.offset_left = ix
-				_inspector.offset_right = ix + 356.0
+		if _inspector != null and absf(_inspector.offset_left - 12.0) > 1.0:
+			_inspector.offset_left = 12.0
+			_inspector.offset_right = 368.0
 	if debug_panel != null:
 		debug_panel.Tick(dt, _speed_mult)
 
 
 func SetSelected(type_id: String) -> void:
 	_selected_type_id = type_id
+	_selected_kind = String(_button_kinds.get(type_id, "")) if not type_id.is_empty() else ""
 	for id in _buttons:
 		var card: BlueprintCard = _buttons[id]
 		card.SetSelected(String(id) == type_id)
@@ -473,6 +588,16 @@ func _on_card_clicked(kind: String, type_id: String) -> void:
 		BuildRequested.emit("", "")
 	else:
 		BuildRequested.emit(kind, type_id)
+
+
+func _on_card_hovered(kind: String, type_id: String) -> void:
+	_hovered_kind = kind
+	_hovered_type_id = type_id
+
+
+func _on_card_unhovered() -> void:
+	_hovered_kind = ""
+	_hovered_type_id = ""
 
 
 func ShowToast(text: String) -> void:
@@ -616,10 +741,11 @@ func _refresh_intro_meta() -> void:
 			stat_lbl.text = "%d 波  ·  初始预算 %d" % [waves.size(), eff_budget]
 
 	if _intro_continue != null:
-		var cur_id := String(_meta.get("current_level", String(sim.level.get("id", "01"))))
-		var cur_lvl := GameData.Level(cur_id)
-		var lvl_name := String(cur_lvl.get("name", String(sim.level.get("name", "第一夜"))))
-		_intro_continue.text = "继续守夜  ·  %s" % lvl_name
+		var best_tier := maxi(1, int(_meta.get("inc_best_tier", 1)))
+		if best_tier > 1:
+			_intro_continue.text = "▶ 进入立体城邦  ·  最高第 %d 阶" % best_tier
+		else:
+			_intro_continue.text = "▶ 启动立体城邦工场"
 	_sync_audio_icon()
 
 
@@ -631,13 +757,15 @@ func _sync_audio_icon() -> void:
 
 
 func _set_play_ui_visible(on: bool) -> void:
-	for panel in [_top_panel, _hint_panel, _build_bar, _inspector, _held_panel, _boss_panel, _wave_preview_panel, _plan_bar, _probe_panel, _layer_bar]:
+	for panel in [_top_panel, _hint_panel, _formula_panel, _build_wrap, _build_bar, _inspector, _held_panel, _boss_panel, _wave_preview_panel, _plan_bar, _probe_panel, _layer_bar]:
 		if panel != null:
 			panel.visible = on and (panel != _inspector or _inspector_cell.x >= 0) \
 				and (panel != _held_panel or sim.held_crystal >= 0) \
 				and (panel != _plan_bar or _plan_mode) \
 				and (panel != _layer_bar or _max_layers > 1) \
+				and (panel != _hint_panel or not sim.incremental) \
 				and (panel != _probe_panel) \
+				and (panel != _formula_panel) \
 				and (panel != _wave_preview_panel)
 	if _right_panel != null:
 		_right_panel.visible = false
@@ -647,6 +775,10 @@ func _set_play_ui_visible(on: bool) -> void:
 		_eye_bar.visible = false
 	if _gaze_panel != null:
 		_gaze_panel.visible = false
+	if _upgrade_panel != null:
+		_upgrade_panel.visible = on and sim != null and sim.incremental and _upgrade_panel_open
+	if _upgrade_toggle_btn != null:
+		_upgrade_toggle_btn.visible = on and sim != null and sim.incremental
 	if _reticle != null:
 		_reticle.visible = on and _eye_mode and not IsModalOpen()
 	if _reticle_tag != null and not on:
@@ -749,6 +881,13 @@ func ToggleMenu() -> void:
 	if _menu.visible:
 		_sync_settings_controls()
 		_refresh_menu_codex()
+		var is_inc := sim != null and sim.incremental
+		if _menu_rollback_btn != null:
+			_menu_rollback_btn.visible = not is_inc
+		if _menu_resume_btn != null:
+			_menu_resume_btn.text = "继续建造" if is_inc else "继续守夜"
+		if _menu_restart_btn != null:
+			_menu_restart_btn.text = "重开城邦" if is_inc else "重开本夜"
 		if _menu_panel != null:
 			UiMotion.PopIn(_menu_panel, 0.18, 0.94, 8.0)
 
@@ -758,27 +897,21 @@ func SetDismantleMode(on: bool) -> void:
 	if _dismantle_button == null:
 		return
 	_dismantle_button.set_pressed_no_signal(on)
-	_dismantle_button.text = "拆除中 (X)" if on else "拆除 (X)"
-	if on:
-		var dsb := StyleBoxFlat.new()
-		dsb.bg_color = Color(Palette.DANGER.r, Palette.DANGER.g, Palette.DANGER.b, 0.88)
-		dsb.border_color = Color(1.0, 0.78, 0.78)
-		dsb.set_border_width_all(1)
-		dsb.set_corner_radius_all(7)
-		dsb.content_margin_left = 8
-		dsb.content_margin_right = 8
-		dsb.content_margin_top = 4
-		dsb.content_margin_bottom = 4
-		_dismantle_button.add_theme_stylebox_override("normal", dsb)
-		_dismantle_button.add_theme_stylebox_override("hover", dsb)
-		_dismantle_button.add_theme_stylebox_override("pressed", dsb)
-		_dismantle_button.add_theme_color_override("font_color", Color(0.05, 0.01, 0.01))
-		_dismantle_button.add_theme_color_override("font_hover_color", Color(0.03, 0.01, 0.01))
-		_dismantle_button.add_theme_color_override("font_pressed_color", Color(0.03, 0.01, 0.01))
+	if _dismantle_glyph != null:
+		_dismantle_glyph.SetKind("dismantle", Color(1.0, 0.94, 0.86) if on else Palette.ACCENT)
 	else:
-		_dismantle_button.remove_theme_stylebox_override("normal")
-		_dismantle_button.remove_theme_stylebox_override("hover")
-		_dismantle_button.remove_theme_stylebox_override("pressed")
+		_dismantle_button.text = "拆除中 (X)" if on else "拆除 (X)"
+	if on:
+		_dismantle_button.add_theme_stylebox_override("normal", ThemeFactory.GothicButtonStyle("crimson", true, true))
+		_dismantle_button.add_theme_stylebox_override("hover", ThemeFactory.GothicButtonStyle("crimson", true, true))
+		_dismantle_button.add_theme_stylebox_override("pressed", ThemeFactory.GothicButtonStyle("crimson", true, true))
+		_dismantle_button.add_theme_color_override("font_color", Color(1.0, 0.94, 0.84))
+		_dismantle_button.add_theme_color_override("font_hover_color", Color(1.0, 0.98, 0.90))
+		_dismantle_button.add_theme_color_override("font_pressed_color", Color(1.0, 0.98, 0.90))
+	else:
+		_dismantle_button.add_theme_stylebox_override("normal", ThemeFactory.GothicButtonStyle("iron", false, true))
+		_dismantle_button.add_theme_stylebox_override("hover", ThemeFactory.GothicButtonStyle("iron", true, true))
+		_dismantle_button.add_theme_stylebox_override("pressed", ThemeFactory.GothicButtonStyle("iron", true, true))
 		_dismantle_button.remove_theme_color_override("font_color")
 		_dismantle_button.remove_theme_color_override("font_hover_color")
 		_dismantle_button.remove_theme_color_override("font_pressed_color")
@@ -851,6 +984,15 @@ func _compute_level_pool() -> void:
 			var rid := String(rewards[i]["unlock"])
 			if not _level_unlock_wave.has(rid):
 				_level_unlock_wave[rid] = i + 1
+	var tier_unlocks: Dictionary = sim.level.get("tier_unlocks", {})
+	for tier_key in tier_unlocks.keys():
+		var t_num := int(String(tier_key))
+		var ids: Variant = tier_unlocks[tier_key]
+		if ids is Array:
+			for raw_id in ids:
+				var tid := String(raw_id)
+				if not tid.is_empty() and not _level_unlock_wave.has(tid):
+					_level_unlock_wave[tid] = t_num
 
 
 func _refresh_inspector() -> void:
@@ -878,7 +1020,7 @@ func _refresh_inspector() -> void:
 		_ins_eject.visible = false
 		_ins_remove.disabled = not dk_removable
 		_ins_remove.text = "先拆上方造物" if not dk_removable else "拆除机架 (Del) 退 %d/%d" % [
-			int(floor(float(dk.cost) * sim.config.salvage_ratio + 0.0001)), dk.cost,
+			int(floor(float(dk.cost) * sim.EffectiveSalvageRatio() + 0.0001)), dk.cost,
 		]
 		_ins_remove.visible = true
 		return
@@ -912,7 +1054,8 @@ func _refresh_inspector() -> void:
 			elif g.IsRelay():
 				state = "中继活跃" if g.relay_active > 0.0 else "待机监听"
 			var kind_name: String = String({"tilt": "倾角", "multi": "双支撑", "relay": "脉冲触发", "topple": "倾倒触发", "oscillate": "速度阈值"}.get(g.kind, "倾角"))
-			stats = "阈值 %s · 朝向 %s · 周期 %.1fs · 振幅 %.2f · 射程 %.1f\n当前：%s" % [
+			stats = Codex.TriggerFormula("ghost", g.type_id) + "\n"
+			stats += "阈值 %s · 朝向 %s · 周期 %.1fs · 振幅 %.2f · 射程 %.1f · 当前：%s" % [
 				kind_name, _facing_label(g.facing), g.EffPeriod(), g.EffAmplitude(), g.EffRange(), state,
 			]
 			if g.layer > 0:
@@ -941,7 +1084,8 @@ func _refresh_inspector() -> void:
 			cost = m.cost
 			can_rotate = not m.IsVerticalLift()
 			var eff: String = String({"push": "顶脚 / 推背", "crank": "长撬同时顶两鬼", "lift": "穿架垂直顶升上层鬼"}.get(m.effect, m.effect))
-			stats = "作用：%s · 朝向 %s · 每 %.1fs 耗 %.0f 鬼能\n" % [eff, ("向上 L%d" % (m.layer + 1)) if m.IsVerticalLift() else _facing_label(m.facing), m.push_period, m.energy_per_push]
+			stats = Codex.TriggerFormula("mechanism", m.type_id) + "\n"
+			stats += "作用：%s · 朝向 %s · 每 %.1fs 耗 %.0f 鬼能\n" % [eff, ("向上 L%d" % (m.layer + 1)) if m.IsVerticalLift() else _facing_label(m.facing), m.push_period, m.energy_per_push]
 			if m.effect == "lift":
 				stats += "力矩 %.1f · 直接顶正上方 (%d,%d,L%d) 的鬼" % [m.push_torque, m.cell.x, m.cell.y, m.layer + 1]
 			else:
@@ -961,7 +1105,8 @@ func _refresh_inspector() -> void:
 				where = "机关槽里"
 			elif c.ride_belt >= 0:
 				where = "传送带上"
-			stats = "电量 %.0f / %.0f · 位置：%s\n可为机关供能 %.0f 次（拖至满槽可一键互换）" % [
+			stats = Codex.TriggerFormula("crystal", c.type_id) + "\n"
+			stats += "电量 %.0f / %.0f · 位置：%s\n可为机关供能 %.0f 次（拖至满槽可一键互换）" % [
 				c.charge, c.capacity, where, floor(c.charge),
 			]
 			if c.charge > 0.0001:
@@ -977,11 +1122,12 @@ func _refresh_inspector() -> void:
 			role = "垂直升降梯" if b.IsElevator() else "单向传送轨道"
 			cost = b.cost
 			can_rotate = not b.IsElevator()
+			stats = Codex.TriggerFormula("belt", b.type_id) + "\n"
 			if b.IsElevator():
-				stats = "垂直向上 → L%d · %.1f 格/秒 · 梯内 %d/%d 颗" % [b.layer + 1, b.speed, b.items.size(), b.capacity]
+				stats += "垂直向上 → L%d · %.1f 格/秒 · 梯内 %d/%d 颗" % [b.layer + 1, b.speed, b.items.size(), b.capacity]
 			else:
 				var drop_tip := " · 悬边重力下落" if b.layer > 0 else ""
-				stats = "朝向 %s · %.1f 格/秒 · 带面 %d/%d 颗%s\n带面上的空晶经过脉冲区会自动充能" % [
+				stats += "朝向 %s · %.1f 格/秒 · 带面 %d/%d 颗%s\n带面上的空晶经过脉冲区会自动充能" % [
 					_facing_label(b.facing), b.speed, b.items.size(), b.capacity, drop_tip,
 				]
 			can_eject = not b.items.is_empty()
@@ -995,8 +1141,17 @@ func _refresh_inspector() -> void:
 			role = "定向机械装卸臂（跨±1层）"
 			cost = s.cost
 			can_rotate = true
-			stats = "朝向 %s · 每 %.1fs 动作一次（抽 %.0f 鬼能）\n青箭正前取满晶塞机关 · 琥珀背后吐空晶回轨道" % [
-				_facing_label(s.facing), s.swap_period, s.drain,
+			var diag := "○ 待机：周边机关电量充足或等待空槽"
+			match s.last_status:
+				"no_return_belt":
+					diag = "⚠ 阻塞：附近没有流动的传送带，空晶无处吐出！" if sim.direct_belt_loop else "⚠ 阻塞：橙尾背后没有回程传送带，空晶无处吐出！请铺闭合传送带环路。"
+				"no_intake_crystal":
+					diag = "⏳ 待料：附近传送带上暂无满电鬼晶" if sim.direct_belt_loop else "⏳ 待料：青箭正前方的来料传送带上暂无满电鬼晶"
+				"working":
+					diag = "✓ 运转中：正在自动换晶闭环供能"
+			stats = Codex.TriggerFormula("swapper", s.type_id) + "\n"
+			stats += "朝向 %s · 每 %.1fs 动作一次（抽 %.0f 鬼能）\n实时诊断：%s" % [
+				_facing_label(s.facing), s.swap_period, s.drain, diag,
 			]
 			hint = "「%s」" % String(s.def.get("proverb", ""))
 		_:
@@ -1010,7 +1165,7 @@ func _refresh_inspector() -> void:
 	_ins_rotate.visible = can_rotate
 	_ins_remove.disabled = not removable
 	_ins_remove.text = "有电：先用掉/挪走" if not removable else "拆除 (Del) 退 %d/%d" % [
-		int(floor(float(cost) * sim.config.salvage_ratio + 0.0001)), cost,
+		int(floor(float(cost) * sim.EffectiveSalvageRatio() + 0.0001)), cost,
 	]
 	_ins_remove.visible = true
 	_ins_eject.visible = can_eject
@@ -1079,162 +1234,214 @@ func _facing_label(facing: int) -> String:
 
 
 # ---------------------------------------------------------------------------
-# 1. 统一精简顶栏（合并试机/开波/补电/暂停/倍速 + 右上角设置提示抽屉，1150px 零裁切）
+# 1. 游戏化悬浮双角徽章顶栏（彻底告别满宽网页导航栏与快捷键文字墙！）
+#    左上：鎏金魂币徽章 + 阶位/魅王挑战盾；右上：6 枚精巧锻铁黄铜纯图标勋章。
 # ---------------------------------------------------------------------------
 
 func _build_top_bar() -> void:
-	var bar := _panel()
-	_top_panel = bar
-	var bsb := StyleBoxFlat.new()
-	bsb.bg_color = Color(0.026, 0.044, 0.068, 0.92)
-	bsb.border_color = Color(0.18, 0.34, 0.44, 0.78)
-	bsb.set_border_width_all(1)
-	bsb.set_corner_radius_all(9)
-	bsb.content_margin_left = 12
-	bsb.content_margin_right = 10
-	bsb.content_margin_top = 6
-	bsb.content_margin_bottom = 6
-	bar.add_theme_stylebox_override("panel", bsb)
-	_place(bar, 0, 0, 1, 0, 8, 8, -8, 62)
-	_root.add_child(bar)
+	var wrap := Control.new()
+	wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_place(wrap, 0, 0, 1, 0, 0, 0, 0, 74)
+	_top_panel = wrap
+	_root.add_child(wrap)
 
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
-	bar.add_child(row)
+	# ---- 左上角：紧凑哥特鎏金资源与阶位徽章（绝不横贯全屏！）----
+	var left_crest := _panel()
+	var lsb := ThemeFactory.GothicPanelStyle(Palette.BORDER_BRIGHT, Color(0.072, 0.052, 0.102, 0.90), 12, 6, 6)
+	lsb.border_width_top = 2
+	lsb.border_width_bottom = 2
+	left_crest.add_theme_stylebox_override("panel", lsb)
+	left_crest.anchor_left = 0.0
+	left_crest.anchor_top = 0.0
+	left_crest.offset_left = 14.0
+	left_crest.offset_top = 12.0
+	wrap.add_child(left_crest)
 
-	var title_text := String(sim.level.get("name", "鬼工厂"))
-	_title_label = _display_label(title_text, 16, Palette.TEXT)
-	_title_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	row.add_child(_title_label)
-	row.add_child(_vline())
+	var lrow := HBoxContainer.new()
+	lrow.add_theme_constant_override("separation", 10)
+	left_crest.add_child(lrow)
 
-	_wave_value = _mono_label("1/4", 15, Palette.TEXT)
-	_budget_value = _mono_label("54", 16, Palette.ACCENT)
-	_res_top_value = _mono_label("0.00", 15, Palette.MUTED)
-	_outlaw_value = _mono_label("0", 15, Palette.TEXT)
+	# 魂币徽章（实体金菱图标 + 大号鎏金数字，零多余标签字！）
+	var coin_row := HBoxContainer.new()
+	coin_row.add_theme_constant_override("separation", 5)
+	coin_row.tooltip_text = "魂币（消灭魅获得，用于建造与工场升级）"
+	coin_row.mouse_filter = Control.MOUSE_FILTER_PASS
+	lrow.add_child(coin_row)
+	var coin_icon := _HudGlyph.new()
+	coin_icon.SetKind("coin", Color(1.0, 0.84, 0.36))
+	coin_icon.custom_minimum_size = Vector2(22, 24)
+	coin_row.add_child(coin_icon)
+	_budget_value = _mono_label("60", 21, Color(1.0, 0.88, 0.46))
+	_budget_value.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	coin_row.add_child(_budget_value)
 
-	row.add_child(_stat_box("波次", _wave_value))
-	row.add_child(_stat_box("预算", _budget_value))
-	_res_top_box = _stat_box("场强", _res_top_value)
-	_res_top_box.mouse_filter = Control.MOUSE_FILTER_PASS
-	row.add_child(_res_top_box)
+	lrow.add_child(_vline())
 
-	_outlaw_box = _stat_box("越界", _outlaw_value)
-	_outlaw_box.visible = sim.allow_outlaw
-	row.add_child(_outlaw_box)
-
-	row.add_child(_vline())
-	row.add_child(_breach_box())
-	row.add_child(_spacer())
-
-	# 统一波次与节拍控制组（合并了原试机横幅的补电/开始守夜，与暂停/倍速放在一起不分散）
-	var ctrl_pill := PanelContainer.new()
-	var csb := StyleBoxFlat.new()
-	csb.bg_color = Color(0.042, 0.070, 0.102, 0.88)
-	csb.border_color = Color(0.22, 0.40, 0.50, 0.55)
-	csb.set_border_width_all(1)
-	csb.set_corner_radius_all(7)
-	csb.content_margin_left = 8
-	csb.content_margin_right = 6
-	csb.content_margin_top = 3
-	csb.content_margin_bottom = 3
-	ctrl_pill.add_theme_stylebox_override("panel", csb)
-	ctrl_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	row.add_child(ctrl_pill)
-
-	var crow := HBoxContainer.new()
-	crow.add_theme_constant_override("separation", 5)
-	ctrl_pill.add_child(crow)
-
-	_countdown_value = _mono_label("试机中", 13, Palette.WARN)
-	_wave_cd_box = PanelContainer.new()
-	_wave_cd_box.mouse_filter = Control.MOUSE_FILTER_PASS
-	var wsb := StyleBoxEmpty.new()
-	wsb.content_margin_left = 2
-	wsb.content_margin_right = 4
-	_wave_cd_box.add_theme_stylebox_override("panel", wsb)
-	_wave_cd_box.add_child(_countdown_value)
-	crow.add_child(_wave_cd_box)
-
-	_lab_refill_btn = Button.new()
-	_lab_refill_btn.text = "补电"
-	_lab_refill_btn.tooltip_text = "试机期间免费补满初始鬼晶电量"
-	_lab_refill_btn.focus_mode = Control.FOCUS_NONE
-	_lab_refill_btn.custom_minimum_size = Vector2(46, 30)
-	_lab_refill_btn.add_theme_font_size_override("font_size", 11)
-	_lab_refill_btn.pressed.connect(func(): LabRefillRequested.emit())
-	UiMotion.AttachButtonJuice(_lab_refill_btn)
-	crow.add_child(_lab_refill_btn)
+	# 阶位徽标（Ⅰ/Ⅱ/Ⅲ）+ 魅王挑战按钮（合二为一，干净利落）
+	_wave_value = _display_label("Ⅰ" if sim.incremental else "1/4", 19, Palette.ACCENT)
+	_wave_value.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_wave_value.tooltip_text = "当前城邦阶位"
+	_wave_value.mouse_filter = Control.MOUSE_FILTER_PASS
+	lrow.add_child(_wave_value)
 
 	_skip_prep_button = Button.new()
-	_skip_prep_button.text = "开始守夜 (F)"
-	_skip_prep_button.tooltip_text = "结束试机或提前开波（快捷键 F）"
+	_skip_prep_button.text = "⚔ 0/8" if sim.incremental else "开波"
+	_skip_prep_button.tooltip_text = "击杀达标后点击或按 F 召唤魅王晋阶" if sim.incremental else "提前开波 (F)"
 	_skip_prep_button.focus_mode = Control.FOCUS_NONE
-	_skip_prep_button.custom_minimum_size = Vector2(88, 30)
-	_skip_prep_button.add_theme_font_size_override("font_size", 12)
-	_skip_prep_button.add_theme_stylebox_override("normal", _accent_button_style(false, true))
-	_skip_prep_button.add_theme_stylebox_override("hover", _accent_button_style(true, true))
-	_skip_prep_button.add_theme_color_override("font_color", Color(0.02, 0.05, 0.06))
-	_skip_prep_button.add_theme_color_override("font_hover_color", Color(0.01, 0.03, 0.04))
-	_skip_prep_button.pressed.connect(func(): SkipPrepRequested.emit())
+	_skip_prep_button.custom_minimum_size = Vector2(86, 30)
+	_skip_prep_button.add_theme_font_override("font", _mono)
+	_skip_prep_button.add_theme_font_size_override("font_size", 13)
+	_skip_prep_button.add_theme_stylebox_override("normal", ThemeFactory.GothicButtonStyle("iron", false, true))
+	_skip_prep_button.add_theme_stylebox_override("hover", ThemeFactory.GothicButtonStyle("gold", true, true))
+	_skip_prep_button.pressed.connect(func():
+		if sim != null and sim.incremental:
+			SummonBossRequested.emit()
+		else:
+			SkipPrepRequested.emit()
+	)
 	UiMotion.AttachButtonJuice(_skip_prep_button, 1.04)
-	crow.add_child(_skip_prep_button)
+	lrow.add_child(_skip_prep_button)
 
-	_pause_button = Button.new()
-	_pause_button.text = "暂停"
-	_pause_button.tooltip_text = "暂停 / 继续模拟（空格 / P，暂停时仍可建造调阵）"
-	_pause_button.focus_mode = Control.FOCUS_NONE
-	_pause_button.custom_minimum_size = Vector2(52, 30)
-	_pause_button.add_theme_font_size_override("font_size", 11)
-	_pause_button.pressed.connect(func(): PauseRequested.emit())
-	UiMotion.AttachButtonJuice(_pause_button)
-	crow.add_child(_pause_button)
+	# 经典关卡兼容件（inc 模式下全部隐藏不占像素）
+	_title_label = _display_label("", 14, Palette.ACCENT)
+	_title_label.visible = false
+	lrow.add_child(_title_label)
+	_wave_stat_caption = _label("", 10, Palette.MUTED)
+	_wave_stat_caption.visible = false
+	lrow.add_child(_wave_stat_caption)
+	_budget_stat_caption = _label("", 10, Palette.MUTED)
+	_budget_stat_caption.visible = false
+	lrow.add_child(_budget_stat_caption)
+	_res_top_value = _mono_label("0.00", 13, Palette.MUTED)
+	_res_top_value.visible = false
+	_res_top_box = Control.new()
+	_res_top_box.visible = false
+	lrow.add_child(_res_top_box)
+	lrow.add_child(_res_top_value)
+	_scale_value = _mono_label("", 12, Palette.SPIRIT)
+	_scale_value.visible = false
+	_scale_box = Control.new()
+	_scale_box.visible = false
+	lrow.add_child(_scale_box)
+	lrow.add_child(_scale_value)
+	_outlaw_value = _mono_label("0", 13, Palette.TEXT)
+	_outlaw_box = _stat_box("越界", _outlaw_value)
+	_outlaw_box.visible = sim.allow_outlaw
+	lrow.add_child(_outlaw_box)
+	_breach_sep = _vline()
+	_breach_sep.visible = not sim.incremental
+	lrow.add_child(_breach_sep)
+	_breach_widget = _breach_box()
+	_breach_widget.visible = not sim.incremental
+	lrow.add_child(_breach_widget)
+	_countdown_value = _mono_label("", 13, Palette.TEXT)
+	_countdown_value.visible = not sim.incremental
+	_wave_cd_box = PanelContainer.new()
+	_wave_cd_box.visible = not sim.incremental
+	_wave_cd_box.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	_wave_cd_box.add_child(_countdown_value)
+	lrow.add_child(_wave_cd_box)
+	_lab_refill_btn = Button.new()
+	_lab_refill_btn.text = "补电"
+	_lab_refill_btn.focus_mode = Control.FOCUS_NONE
+	_lab_refill_btn.visible = false
+	_lab_refill_btn.pressed.connect(func(): LabRefillRequested.emit())
+	lrow.add_child(_lab_refill_btn)
 
+	# ---- 右上角：6 枚精巧锻铁黄铜纯图标勋章（零操作说明文字，悬停看详情！）----
+	var right_dock := HBoxContainer.new()
+	right_dock.add_theme_constant_override("separation", 6)
+	right_dock.anchor_left = 1.0
+	right_dock.anchor_right = 1.0
+	right_dock.anchor_top = 0.0
+	right_dock.offset_left = -278.0
+	right_dock.offset_right = -14.0
+	right_dock.offset_top = 12.0
+	right_dock.offset_bottom = 52.0
+	right_dock.alignment = BoxContainer.ALIGNMENT_END
+	wrap.add_child(right_dock)
+
+	# 1) 升级谱勋章（可买升级时亮起金色脉冲红点）
+	_upgrade_toggle_btn = _make_icon_medallion("upgrade", "工场升级谱 (K)", func(): ToggleUpgradePanel())
+	_upgrade_toggle_btn.visible = sim.incremental
+	_upgrade_glyph = _upgrade_toggle_btn.get_child(0) as _HudGlyph
+	_upg_badge_dot = ColorRect.new()
+	_upg_badge_dot.color = Color(1.0, 0.86, 0.32)
+	_upg_badge_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_place(_upg_badge_dot, 1, 0, 1, 0, -10, 4, -4, 10)
+	_upg_badge_dot.visible = false
+	_upgrade_toggle_btn.add_child(_upg_badge_dot)
+	right_dock.add_child(_upgrade_toggle_btn)
+
+	# 2) 拆除模式勋章
+	_dismantle_button = _make_icon_medallion("dismantle", "拆除模式 (X · 左键点拆/扫拆)", func(): DismantleModeRequested.emit())
+	_dismantle_button.toggle_mode = true
+	_dismantle_glyph = _dismantle_button.get_child(0) as _HudGlyph
+	right_dock.add_child(_dismantle_button)
+
+	# 3) 暂停勋章
+	_pause_button = _make_icon_medallion("pause", "暂停 / 继续 (空格 / P)", func(): PauseRequested.emit())
+	_pause_glyph = _pause_button.get_child(0) as _HudGlyph
+	right_dock.add_child(_pause_button)
+
+	# 4) 倍速勋章（1× / 2×）
 	_speed_button = Button.new()
 	_speed_button.text = "1×"
-	_speed_button.tooltip_text = "切换 1× / 2× 倍速（快捷键 C）"
+	_speed_button.tooltip_text = "切换 1× / 2× 速度 (C)"
 	_speed_button.toggle_mode = true
 	_speed_button.focus_mode = Control.FOCUS_NONE
-	_speed_button.custom_minimum_size = Vector2(40, 30)
-	_speed_button.add_theme_font_size_override("font_size", 11)
+	_speed_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_speed_button.custom_minimum_size = Vector2(38, 38)
+	_speed_button.add_theme_font_override("font", _mono)
+	_speed_button.add_theme_font_size_override("font_size", 13)
+	_speed_button.add_theme_stylebox_override("normal", ThemeFactory.GothicButtonStyle("iron", false, true))
+	_speed_button.add_theme_stylebox_override("hover", ThemeFactory.GothicButtonStyle("iron", true, true))
+	_speed_button.add_theme_stylebox_override("pressed", ThemeFactory.GothicButtonStyle("gold", false, true))
+	_speed_button.add_theme_color_override("font_color", Palette.ACCENT)
+	_speed_button.add_theme_color_override("font_pressed_color", Color(0.08, 0.05, 0.02))
 	_speed_button.pressed.connect(func(): SpeedToggleRequested.emit())
-	UiMotion.AttachButtonJuice(_speed_button)
-	crow.add_child(_speed_button)
+	UiMotion.AttachButtonJuice(_speed_button, 1.05)
+	right_dock.add_child(_speed_button)
 
-	_dismantle_button = Button.new()
-	_dismantle_button.text = "拆除 (X)"
-	_dismantle_button.tooltip_text = "开关拆除模式（快捷键 X，左键点拆或按住扫过连拆；也可悬停按 Del 或 Shift+右键秒拆）"
-	_dismantle_button.toggle_mode = true
-	_dismantle_button.focus_mode = Control.FOCUS_NONE
-	_dismantle_button.custom_minimum_size = Vector2(72, 32)
-	_dismantle_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_dismantle_button.add_theme_font_size_override("font_size", 11)
-	_dismantle_button.pressed.connect(func(): DismantleModeRequested.emit())
-	UiMotion.AttachButtonJuice(_dismantle_button)
-	row.add_child(_dismantle_button)
+	# 5) 触发图鉴勋章（?）
+	_help_button = _make_icon_medallion("help", "触发与物流速查图鉴 (H)", func(): ToggleHelp())
+	right_dock.add_child(_help_button)
 
+	# 6) 设置与视角菜单勋章（⚙）
+	_menu_button = _make_icon_medallion("menu", "设置 / 自由视角 / 重看教程 (Esc)", func(): ToggleMenu())
+	right_dock.add_child(_menu_button)
+
+	# 兼容隐藏引用（自由视角仍在 Tab 键和设置菜单内可用，不再占领顶栏）
 	_view_button = Button.new()
-	_view_button.text = "自由视角 (Tab)"
-	_view_button.tooltip_text = "切换上帝俯视 / 自由视角漫游（Tab；WASD 移 · Space/Ctrl 升降 · Shift 加速 · 右/中键环视）"
-	_view_button.focus_mode = Control.FOCUS_NONE
-	_view_button.custom_minimum_size = Vector2(88, 32)
-	_view_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_view_button.add_theme_font_size_override("font_size", 11)
+	_view_button.visible = false
 	_view_button.pressed.connect(func(): EyeModeRequested.emit())
-	UiMotion.AttachButtonJuice(_view_button)
-	row.add_child(_view_button)
+	wrap.add_child(_view_button)
 
-	# 右上角设置与提示抽屉入口（点开查看操作提示、手记完成度、音效设置、教程重播）
-	_menu_button = Button.new()
-	_menu_button.text = "⚙ 设置"
-	_menu_button.tooltip_text = "打开操作提示、手记完成度与设置（Esc）"
-	_menu_button.focus_mode = Control.FOCUS_NONE
-	_menu_button.custom_minimum_size = Vector2(64, 32)
-	_menu_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_menu_button.add_theme_font_size_override("font_size", 12)
-	_menu_button.pressed.connect(func(): ToggleMenu())
-	UiMotion.AttachButtonJuice(_menu_button)
-	row.add_child(_menu_button)
+
+func _make_icon_medallion(icon_kind: String, tip: String, cb: Callable) -> Button:
+	var btn := Button.new()
+	btn.text = ""
+	btn.tooltip_text = tip
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	btn.custom_minimum_size = Vector2(38, 38)
+	btn.add_theme_stylebox_override("normal", ThemeFactory.GothicButtonStyle("iron", false, true))
+	btn.add_theme_stylebox_override("hover", ThemeFactory.GothicButtonStyle("iron", true, true))
+	btn.add_theme_stylebox_override("pressed", ThemeFactory.GothicButtonStyle("iron", true, true))
+	btn.pressed.connect(cb)
+	UiMotion.AttachButtonJuice(btn, 1.05)
+	var glyph := _HudGlyph.new()
+	glyph.SetKind(icon_kind, Palette.ACCENT)
+	glyph.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	btn.add_child(glyph)
+	return btn
+
+
+func _roman_tier(t: int) -> String:
+	var map := ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ", "Ⅶ", "Ⅷ", "Ⅸ", "Ⅹ"]
+	if t >= 1 and t <= map.size():
+		return map[t - 1]
+	return "T%d" % t
 
 
 func _build_hidden_compat_stubs() -> void:
@@ -1255,24 +1462,28 @@ func _build_hidden_compat_stubs() -> void:
 
 func _build_boss_bar() -> void:
 	_boss_panel = _panel()
-	_place(_boss_panel, 0.5, 0, 0.5, 0, -210, 72, 210, 124)
+	_boss_panel.add_theme_stylebox_override("panel", ThemeFactory.GothicPanelStyle(Color(0.88, 0.34, 0.38, 0.96), Color(0.14, 0.055, 0.085, 0.96), 14, 8, 5))
+	_place(_boss_panel, 0.5, 0, 0.5, 0, -230, 76, 230, 132)
 	_boss_panel.visible = false
 	_root.add_child(_boss_panel)
 
 	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 4)
+	col.add_theme_constant_override("separation", 5)
 	_boss_panel.add_child(col)
-	_boss_label = _label("魅王", 13, Palette.WARN, true)
+	_boss_label = _display_label("魅王", 15, Color(1.0, 0.88, 0.62))
+	_boss_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	col.add_child(_boss_label)
 	_boss_bar = ProgressBar.new()
-	_boss_bar.custom_minimum_size = Vector2(0, 11)
+	_boss_bar.custom_minimum_size = Vector2(0, 12)
 	_boss_bar.show_percentage = false
 	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color(0.10, 0.05, 0.06)
-	bg.set_corner_radius_all(4)
+	bg.bg_color = Color(0.08, 0.03, 0.05)
+	bg.border_color = Palette.BORDER
+	bg.set_border_width_all(1)
+	bg.set_corner_radius_all(3)
 	var fill := StyleBoxFlat.new()
 	fill.bg_color = Palette.DANGER
-	fill.set_corner_radius_all(4)
+	fill.set_corner_radius_all(3)
 	_boss_bar.add_theme_stylebox_override("background", bg)
 	_boss_bar.add_theme_stylebox_override("fill", fill)
 	col.add_child(_boss_bar)
@@ -1281,18 +1492,10 @@ func _build_boss_bar() -> void:
 func _build_wave_preview() -> void:
 	_wave_preview_panel = PanelContainer.new()
 	_wave_preview_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_wave_preview_style = StyleBoxFlat.new()
-	_wave_preview_style.bg_color = Color(0.024, 0.044, 0.068, 0.88)
-	_wave_preview_style.border_color = Palette.ACCENT
-	_wave_preview_style.set_border_width_all(1)
+	_wave_preview_style = ThemeFactory.GothicPanelStyle(Palette.BORDER_BRIGHT, Color(0.095, 0.068, 0.125, 0.92), 10, 4, 5)
 	_wave_preview_style.border_width_left = 3
-	_wave_preview_style.set_corner_radius_all(7)
-	_wave_preview_style.content_margin_left = 10
-	_wave_preview_style.content_margin_right = 10
-	_wave_preview_style.content_margin_top = 3
-	_wave_preview_style.content_margin_bottom = 3
 	_wave_preview_panel.add_theme_stylebox_override("panel", _wave_preview_style)
-	_place(_wave_preview_panel, 1, 0, 1, 0, -356, 62, -10, 88)
+	_place(_wave_preview_panel, 1, 0, 1, 0, -356, 72, -10, 100)
 	_wave_preview_panel.visible = false
 	_root.add_child(_wave_preview_panel)
 	_wave_preview_label = _label("", 12, Palette.ACCENT, true)
@@ -1304,45 +1507,70 @@ func _build_wave_preview() -> void:
 func _build_hint() -> void:
 	var panel := _panel()
 	_hint_panel = panel
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.028, 0.048, 0.072, 0.86)
-	sb.border_color = Color(0.16, 0.30, 0.40, 0.65)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(7)
-	sb.content_margin_left = 10
-	sb.content_margin_right = 10
-	sb.content_margin_top = 4
-	sb.content_margin_bottom = 4
+	var sb := ThemeFactory.GothicPanelStyle(Palette.BORDER, Color(0.088, 0.064, 0.118, 0.90), 12, 5, 5)
+	sb.border_width_top = 2
 	panel.add_theme_stylebox_override("panel", sb)
-	_place(panel, 0, 1, 1, 1, 8, -126, -8, -98)
+	_place(panel, 0, 1, 1, 1, 8, -166, -8, -134)
 	_root.add_child(panel)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 	panel.add_child(row)
-	var who := _label("提示", 11, Palette.ACCENT, true)
-	who.custom_minimum_size = Vector2(32, 0)
+	var who := _display_label("✦ 提示", 12, Palette.ACCENT)
+	who.custom_minimum_size = Vector2(44, 0)
 	row.add_child(who)
-	_hint_label = _label("", 12, Palette.TEXT)
+	_hint_label = _label("", 13, Palette.TEXT)
 	_hint_label.autowrap_mode = TextServer.AUTOWRAP_OFF
 	_hint_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_hint_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(_hint_label)
 
 
+func _build_formula_banner() -> void:
+	# 游戏风悬停小提示卡（居中轻盈悬浮在手牌正上方，不再横贯全屏像网页横幅！）
+	_formula_panel = PanelContainer.new()
+	_formula_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb := ThemeFactory.GothicPanelStyle(Palette.BORDER_BRIGHT, Color(0.088, 0.062, 0.122, 0.94), 14, 6, 6)
+	sb.border_width_top = 2
+	sb.border_width_bottom = 2
+	_formula_panel.add_theme_stylebox_override("panel", sb)
+	_place(_formula_panel, 0.5, 1, 0.5, 1, -310, -166, 310, -128)
+	_formula_panel.visible = false
+	_root.add_child(_formula_panel)
+
+	_formula_label = _label("", 13, Color(0.98, 0.95, 0.86), true)
+	_formula_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_formula_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_formula_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_formula_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_formula_panel.add_child(_formula_label)
+
+
+func _refresh_formula_banner(tut_on: bool) -> void:
+	if _formula_panel == null or _formula_label == null:
+		return
+	var fk := _hovered_kind if not _hovered_type_id.is_empty() else _selected_kind
+	var ft := _hovered_type_id if not _hovered_type_id.is_empty() else _selected_type_id
+	if ft.is_empty() or IsIntroVisible() or IsModalOpen():
+		_formula_panel.visible = false
+		return
+	var formula := Codex.TriggerFormula(fk, ft)
+	if formula.is_empty():
+		_formula_panel.visible = false
+		return
+	_formula_label.text = formula
+	_formula_panel.visible = true
+	if tut_on:
+		_place(_formula_panel, 0.5, 0.0, 0.5, 0.0, -320.0, 62.0, 320.0, 102.0)
+	else:
+		_place(_formula_panel, 0.5, 1.0, 0.5, 1.0, -330.0, -172.0, 330.0, -128.0)
+
+
 func _build_probe() -> void:
 	_probe_panel = PanelContainer.new()
 	_probe_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.028, 0.052, 0.076, 0.90)
-	sb.border_color = Palette.BORDER
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(6)
-	sb.content_margin_left = 10
-	sb.content_margin_right = 10
-	sb.content_margin_top = 3
-	sb.content_margin_bottom = 3
+	var sb := ThemeFactory.GothicPanelStyle(Palette.BORDER_BRIGHT, Color(0.088, 0.064, 0.122, 0.92), 12, 4, 5)
 	_probe_panel.add_theme_stylebox_override("panel", sb)
-	_place(_probe_panel, 0, 1, 0, 1, 8, -168, 536, -142)
+	_place(_probe_panel, 0, 1, 0, 1, 14, -214, 460, -184)
 	_probe_panel.visible = false
 	_root.add_child(_probe_panel)
 	_probe_label = _label("", 12, Palette.ACCENT, true)
@@ -1352,37 +1580,27 @@ func _build_probe() -> void:
 
 
 func _build_bottom_bar() -> void:
+	# 游戏式底部居中「悬浮手牌托盘」：随已解锁卡牌自适应宽度，绝不横跨空荡屏幕边缘！
+	_build_wrap = CenterContainer.new()
+	_build_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_place(_build_wrap, 0, 1, 1, 1, 12, -124, -12, -8)
+	_root.add_child(_build_wrap)
+
 	var panel := _panel()
 	_build_bar = panel
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.022, 0.038, 0.060, 0.94)
-	sb.border_color = Color(0.18, 0.34, 0.46, 0.78)
-	sb.set_border_width_all(1)
+	var sb := ThemeFactory.GothicPanelStyle(Palette.BORDER_BRIGHT, Color(0.055, 0.040, 0.082, 0.86), 8, 5, 8)
 	sb.border_width_top = 2
-	sb.set_corner_radius_all(9)
-	sb.content_margin_left = 6
-	sb.content_margin_right = 6
-	sb.content_margin_top = 5
-	sb.content_margin_bottom = 5
-	sb.shadow_color = Color(0, 0, 0, 0.42)
-	sb.shadow_size = 8
+	sb.border_width_bottom = 2
 	panel.add_theme_stylebox_override("panel", sb)
-	# 直接填充至左右两侧，高度压缩到 88px，把更多 3D 视野还给玩家
-	_place(panel, 0, 1, 1, 1, 8, -94, -8, -6)
-	_root.add_child(panel)
-
-	var sc := ScrollContainer.new()
-	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	panel.add_child(sc)
+	panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	panel.size_flags_vertical = Control.SIZE_SHRINK_END
+	_build_wrap.add_child(panel)
 
 	var deck := HBoxContainer.new()
-	deck.add_theme_constant_override("separation", 4)
-	deck.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	deck.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	sc.add_child(deck)
+	_deck_box = deck
+	deck.alignment = BoxContainer.ALIGNMENT_CENTER
+	deck.add_theme_constant_override("separation", 8)
+	panel.add_child(deck)
 
 	for entry in GameData.Catalog():
 		if not (entry is Dictionary):
@@ -1393,6 +1611,8 @@ func _build_bottom_bar() -> void:
 		var card := BlueprintCard.new()
 		card.Setup(kind, id, hotkey, _bold)
 		card.CardClicked.connect(_on_card_clicked)
+		card.CardHovered.connect(_on_card_hovered)
+		card.CardUnhovered.connect(_on_card_unhovered)
 		deck.add_child(card)
 		_buttons[id] = card
 		_button_kinds[id] = kind
@@ -1400,7 +1620,8 @@ func _build_bottom_bar() -> void:
 
 func _build_held_slot() -> void:
 	_held_panel = _panel()
-	_place(_held_panel, 0, 1, 0, 1, 8, -138, 294, -98)
+	_held_panel.add_theme_stylebox_override("panel", ThemeFactory.GothicPanelStyle(Palette.SPIRIT, Color(0.088, 0.068, 0.125, 0.96), 10, 6, 5))
+	_place(_held_panel, 0, 1, 0, 1, 8, -178, 294, -134)
 	_held_panel.visible = false
 	_root.add_child(_held_panel)
 	_held_slot = HeldSlot.new()
@@ -1410,7 +1631,8 @@ func _build_held_slot() -> void:
 
 func _build_inspector() -> void:
 	_inspector = _panel()
-	_place(_inspector, 0, 0, 0, 0, 12, 74, 368, 378)
+	_inspector.add_theme_stylebox_override("panel", ThemeFactory.GothicPanelStyle(Palette.BORDER_BRIGHT, Color(0.095, 0.068, 0.125, 0.96), 14, 10, 6))
+	_place(_inspector, 0, 0, 0, 0, 12, 78, 380, 442)
 	_inspector.visible = false
 	_root.add_child(_inspector)
 
@@ -1494,54 +1716,314 @@ func _build_inspector() -> void:
 	row.add_child(_ins_eject)
 
 
+func _build_upgrade_panel() -> void:
+	_upgrade_panel = PanelContainer.new()
+	_upgrade_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var psb := ThemeFactory.GothicPanelStyle(Palette.BORDER_BRIGHT, Color(0.082, 0.058, 0.112, 0.94), 12, 10, 6)
+	_upgrade_panel.add_theme_stylebox_override("panel", psb)
+	_place(_upgrade_panel, 1, 0, 1, 1, -296, 60, -14, -138)
+	_upgrade_panel.visible = false
+	_root.add_child(_upgrade_panel)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 7)
+	_upgrade_panel.add_child(col)
+
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 6)
+	col.add_child(head)
+
+	var htitle := _display_label("✦ 工场升级谱", 18, Palette.ACCENT)
+	htitle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(htitle)
+
+	var close_btn := Button.new()
+	close_btn.text = "收起 (K)"
+	close_btn.focus_mode = Control.FOCUS_NONE
+	close_btn.custom_minimum_size = Vector2(68, 26)
+	close_btn.add_theme_font_size_override("font_size", 12)
+	close_btn.pressed.connect(func(): ToggleUpgradePanel())
+	UiMotion.AttachButtonJuice(close_btn)
+	head.add_child(close_btn)
+
+	var brass_line := ColorRect.new()
+	brass_line.color = Color(0.788, 0.612, 0.306, 0.50)
+	brass_line.custom_minimum_size = Vector2(0, 1)
+	brass_line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(brass_line)
+
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	col.add_child(scroll)
+
+	var list := VBoxContainer.new()
+	list.add_theme_constant_override("separation", 7)
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(list)
+
+	_upgrade_cards.clear()
+	for raw_u in GameData.Upgrades():
+		if not (raw_u is Dictionary):
+			continue
+		var u: Dictionary = raw_u
+		var uid := String(u.get("id", ""))
+		if uid.is_empty():
+			continue
+		var uname := String(u.get("name", uid))
+		var udesc := String(u.get("desc", ""))
+		var max_lvl := int(u.get("max_level", 0))
+
+		var card := PanelContainer.new()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var csb := StyleBoxFlat.new()
+		csb.bg_color = Color(0.132, 0.096, 0.162, 0.94)
+		csb.border_color = Palette.BORDER
+		csb.set_border_width_all(1)
+		csb.border_width_top = 2
+		csb.set_corner_radius_all(5)
+		csb.content_margin_left = 10
+		csb.content_margin_right = 10
+		csb.content_margin_top = 7
+		csb.content_margin_bottom = 7
+		card.add_theme_stylebox_override("panel", csb)
+		list.add_child(card)
+
+		var ccol := VBoxContainer.new()
+		ccol.add_theme_constant_override("separation", 4)
+		card.add_child(ccol)
+
+		var top_row := HBoxContainer.new()
+		top_row.add_theme_constant_override("separation", 6)
+		ccol.add_child(top_row)
+
+		var name_lbl := _display_label(uname, 15, Palette.TEXT)
+		name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top_row.add_child(name_lbl)
+
+		var lvl_lbl := _mono_label("Lv.0/%d" % max_lvl if max_lvl > 0 else "Lv.0", 12, Palette.ACCENT)
+		top_row.add_child(lvl_lbl)
+
+		var bot_row := HBoxContainer.new()
+		bot_row.add_theme_constant_override("separation", 8)
+		ccol.add_child(bot_row)
+
+		var desc_lbl := _label(udesc, 12, Palette.MUTED)
+		desc_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		bot_row.add_child(desc_lbl)
+
+		var buy_btn := Button.new()
+		buy_btn.text = "—"
+		buy_btn.focus_mode = Control.FOCUS_NONE
+		buy_btn.custom_minimum_size = Vector2(76, 30)
+		buy_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		buy_btn.add_theme_font_size_override("font_size", 12)
+		buy_btn.pressed.connect(func(): UpgradeRequested.emit(uid))
+		UiMotion.AttachButtonJuice(buy_btn, 1.04)
+		bot_row.add_child(buy_btn)
+
+		_upgrade_cards[uid] = {
+			"lvl": lvl_lbl,
+			"btn": buy_btn,
+			"card": card,
+			"style": csb,
+			"max_level": max_lvl,
+		}
+
+
+## 切换右侧增量升级面板的展开/收起状态。
+func ToggleUpgradePanel() -> void:
+	if sim == null or not sim.incremental:
+		return
+	_upgrade_panel_open = not _upgrade_panel_open
+	if _upgrade_panel != null:
+		_upgrade_panel.visible = _upgrade_panel_open and not IsIntroVisible()
+		if _upgrade_panel.visible:
+			UiMotion.SlideIn(_upgrade_panel, Vector2(18.0, 0.0), 0.16)
+			_refresh_upgrade_panel()
+
+
+## 返回右侧增量升级面板当前是否处于展开可见状态。
+func IsUpgradePanelOpen() -> bool:
+	return _upgrade_panel != null and _upgrade_panel.visible
+
+
+func _upgrade_visible_now(uid: String) -> bool:
+	if sim == null or not sim.incremental:
+		return true
+	if sim.UpgradeLevel(uid) > 0:
+		return true
+	match uid:
+		"arm_speed":
+			return sim.economy.IsUnlocked("arm")
+		"expand_layers":
+			return sim.economy.IsUnlocked("gantry") or sim.grid.max_layers > 2
+		"tempo":
+			return sim.tier >= 2 or sim.UpgradeLevel("belt_speed") >= 1 or sim.UpgradeLevel("wave_power") >= 1
+		_:
+			return true
+
+
+func _refresh_upgrade_panel() -> void:
+	if sim == null or not sim.incremental:
+		return
+	var any_affordable := false
+	for uid in _upgrade_cards:
+		var sid := String(uid)
+		var entry: Dictionary = _upgrade_cards[uid]
+		var card: PanelContainer = entry["card"]
+		var show_u := _upgrade_visible_now(sid)
+		card.visible = show_u
+		if not show_u:
+			continue
+		var lvl := sim.UpgradeLevel(sid)
+		var cost := sim.UpgradeCost(sid)
+		var max_lvl := int(entry["max_level"])
+		var lvl_lbl: Label = entry["lvl"]
+		var buy_btn: Button = entry["btn"]
+		var csb: StyleBoxFlat = entry["style"]
+		var at_land_cap := (sid == "expand_land" and sim.grid.build_rect.size.x >= sim.grid.width and sim.grid.build_rect.size.y >= sim.grid.height)
+		var can_buy := sim.CanBuyUpgrade(sid)
+		if can_buy:
+			any_affordable = true
+		lvl_lbl.text = ("Lv.%d/%d" % [lvl, max_lvl]) if max_lvl > 0 else ("Lv.%d" % lvl)
+		if cost < 0:
+			buy_btn.text = "已满级"
+			buy_btn.disabled = true
+			csb.border_color = Color(0.32, 0.25, 0.19, 0.48)
+			buy_btn.remove_theme_stylebox_override("normal")
+			buy_btn.remove_theme_stylebox_override("hover")
+			buy_btn.remove_theme_color_override("font_color")
+			buy_btn.remove_theme_color_override("font_hover_color")
+		elif at_land_cap:
+			buy_btn.text = "已扩满"
+			buy_btn.disabled = true
+			csb.border_color = Color(0.32, 0.25, 0.19, 0.48)
+			buy_btn.remove_theme_stylebox_override("normal")
+			buy_btn.remove_theme_stylebox_override("hover")
+			buy_btn.remove_theme_color_override("font_color")
+			buy_btn.remove_theme_color_override("font_hover_color")
+		else:
+			buy_btn.text = "%d 魂" % cost
+			buy_btn.disabled = not can_buy
+			if can_buy:
+				csb.border_color = Palette.BORDER_BRIGHT
+				buy_btn.add_theme_stylebox_override("normal", ThemeFactory.GothicButtonStyle("gold", false, true))
+				buy_btn.add_theme_stylebox_override("hover", ThemeFactory.GothicButtonStyle("gold", true, true))
+				buy_btn.add_theme_color_override("font_color", Color(0.08, 0.05, 0.02))
+				buy_btn.add_theme_color_override("font_hover_color", Color(0.05, 0.03, 0.01))
+			else:
+				csb.border_color = Palette.BORDER
+				buy_btn.remove_theme_stylebox_override("normal")
+				buy_btn.remove_theme_stylebox_override("hover")
+				buy_btn.remove_theme_color_override("font_color")
+				buy_btn.remove_theme_color_override("font_hover_color")
+
+	if _upg_badge_dot != null:
+		_upg_badge_dot.visible = any_affordable
+	if _upgrade_toggle_btn != null and any_affordable != _last_upg_highlight:
+		_last_upg_highlight = any_affordable
+		if any_affordable:
+			_upgrade_toggle_btn.add_theme_stylebox_override("normal", ThemeFactory.GothicButtonStyle("gold", false, true))
+			_upgrade_toggle_btn.add_theme_stylebox_override("hover", ThemeFactory.GothicButtonStyle("gold", true, true))
+			if _upgrade_glyph != null:
+				_upgrade_glyph.SetKind("upgrade", Color(0.08, 0.05, 0.02))
+		else:
+			_upgrade_toggle_btn.add_theme_stylebox_override("normal", ThemeFactory.GothicButtonStyle("iron", false, true))
+			_upgrade_toggle_btn.add_theme_stylebox_override("hover", ThemeFactory.GothicButtonStyle("iron", true, true))
+			if _upgrade_glyph != null:
+				_upgrade_glyph.SetKind("upgrade", Palette.ACCENT)
+
+
+func _apply_boss_button_style(state: String) -> void:
+	if _skip_prep_button == null or state == _last_boss_btn_state:
+		return
+	_last_boss_btn_state = state
+	match state:
+		"ready":
+			var rsb := ThemeFactory.GothicButtonStyle("gold", false, true)
+			var rsb_h := ThemeFactory.GothicButtonStyle("gold", true, true)
+			_skip_prep_button.add_theme_stylebox_override("normal", rsb)
+			_skip_prep_button.add_theme_stylebox_override("hover", rsb_h)
+			_skip_prep_button.add_theme_stylebox_override("disabled", rsb)
+			_skip_prep_button.add_theme_color_override("font_color", Color(0.09, 0.05, 0.02))
+			_skip_prep_button.add_theme_color_override("font_hover_color", Color(0.05, 0.03, 0.01))
+		"fighting":
+			var fsb := ThemeFactory.GothicButtonStyle("crimson", false, true)
+			_skip_prep_button.add_theme_stylebox_override("normal", fsb)
+			_skip_prep_button.add_theme_stylebox_override("hover", fsb)
+			_skip_prep_button.add_theme_stylebox_override("disabled", fsb)
+			_skip_prep_button.add_theme_color_override("font_color", Color(1.0, 0.88, 0.72))
+			_skip_prep_button.add_theme_color_override("font_disabled_color", Color(1.0, 0.86, 0.72))
+		"locked":
+			var lsb := ThemeFactory.GothicButtonStyle("iron", false, true)
+			_skip_prep_button.add_theme_stylebox_override("normal", lsb)
+			_skip_prep_button.add_theme_stylebox_override("hover", lsb)
+			_skip_prep_button.add_theme_stylebox_override("disabled", lsb)
+			_skip_prep_button.add_theme_color_override("font_color", Palette.MUTED)
+			_skip_prep_button.add_theme_color_override("font_disabled_color", Palette.MUTED)
+		_:
+			_skip_prep_button.add_theme_stylebox_override("normal", ThemeFactory.GothicButtonStyle("gold", false, true))
+			_skip_prep_button.add_theme_stylebox_override("hover", ThemeFactory.GothicButtonStyle("gold", true, true))
+			_skip_prep_button.remove_theme_stylebox_override("disabled")
+			_skip_prep_button.add_theme_color_override("font_color", Color(0.08, 0.05, 0.02))
+			_skip_prep_button.add_theme_color_override("font_hover_color", Color(0.05, 0.03, 0.01))
+
+
 func _build_layer_bar() -> void:
+	# 极简悬浮楼层小徽章（右下角独立紧凑悬浮，零冗长操作字！）
 	_layer_bar = PanelContainer.new()
 	_layer_bar.mouse_filter = Control.MOUSE_FILTER_STOP
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.028, 0.050, 0.076, 0.92)
-	sb.border_color = Color(0.28, 0.58, 0.72, 0.85)
-	sb.set_border_width_all(1)
-	sb.border_width_left = 3
-	sb.set_corner_radius_all(8)
-	sb.content_margin_left = 8
-	sb.content_margin_right = 8
-	sb.content_margin_top = 4
-	sb.content_margin_bottom = 4
+	var sb := ThemeFactory.GothicPanelStyle(Palette.BORDER_BRIGHT, Color(0.075, 0.054, 0.106, 0.92), 8, 5, 6)
 	_layer_bar.add_theme_stylebox_override("panel", sb)
-	_place(_layer_bar, 1, 1, 1, 1, -330, -162, -8, -130)
+	_place(_layer_bar, 1, 1, 1, 1, -174, -170, -14, -132)
 	_layer_bar.visible = false
 	_root.add_child(_layer_bar)
 
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 4)
+	row.add_theme_constant_override("separation", 5)
 	_layer_bar.add_child(row)
 
-	var cap := _label("楼层", 11, Color(0.55, 0.84, 0.96), true)
-	cap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	row.add_child(cap)
+	_layer_prev_btn = Button.new()
+	_layer_prev_btn.text = "◀"
+	_layer_prev_btn.focus_mode = Control.FOCUS_NONE
+	_layer_prev_btn.custom_minimum_size = Vector2(28, 28)
+	_layer_prev_btn.add_theme_font_size_override("font_size", 12)
+	_layer_prev_btn.tooltip_text = "下降一层 ([)"
+	_layer_prev_btn.pressed.connect(func(): LayerSelected.emit(maxi(0, _active_layer - 1)))
+	row.add_child(_layer_prev_btn)
 
-	_layer_buttons.clear()
-	var names := ["L0 地面", "L1 二层", "L2 三层"]
-	for i in 3:
-		var btn := Button.new()
-		btn.text = names[i]
-		btn.focus_mode = Control.FOCUS_NONE
-		btn.custom_minimum_size = Vector2(54, 24)
-		btn.add_theme_font_size_override("font_size", 11)
-		btn.tooltip_text = "切换 Z 轴施工楼层（快捷键 [ / ]）"
-		var idx := i
-		btn.pressed.connect(func(): LayerSelected.emit(idx))
-		row.add_child(btn)
-		_layer_buttons.append(btn)
+	_layer_label = _mono_label("L0", 14, Palette.TEXT)
+	_layer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_layer_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_layer_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_layer_label.tooltip_text = "当前施工楼层 ([ / ] 升降层)"
+	row.add_child(_layer_label)
+
+	_layer_next_btn = Button.new()
+	_layer_next_btn.text = "▶"
+	_layer_next_btn.focus_mode = Control.FOCUS_NONE
+	_layer_next_btn.custom_minimum_size = Vector2(28, 28)
+	_layer_next_btn.add_theme_font_size_override("font_size", 12)
+	_layer_next_btn.tooltip_text = "上升一层 (])"
+	_layer_next_btn.pressed.connect(func(): LayerSelected.emit(mini(maxi(0, _max_layers - 1), _active_layer + 1)))
+	row.add_child(_layer_next_btn)
 
 	_layer_slice_btn = Button.new()
-	_layer_slice_btn.text = "透视(Z)"
+	_layer_slice_btn.text = ""
 	_layer_slice_btn.toggle_mode = true
 	_layer_slice_btn.focus_mode = Control.FOCUS_NONE
-	_layer_slice_btn.custom_minimum_size = Vector2(56, 24)
-	_layer_slice_btn.add_theme_font_size_override("font_size", 11)
-	_layer_slice_btn.tooltip_text = "隐藏上层透视底层物流与顶升机（Z）"
+	_layer_slice_btn.custom_minimum_size = Vector2(30, 28)
+	_layer_slice_btn.tooltip_text = "隐藏上层遮挡 / 查看全塔 (Z)"
 	_layer_slice_btn.pressed.connect(func(): LayerSliceToggled.emit())
+	_layer_slice_glyph = _HudGlyph.new()
+	_layer_slice_glyph.SetKind("eye", Palette.MUTED)
+	_layer_slice_glyph.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_layer_slice_btn.add_child(_layer_slice_glyph)
 	row.add_child(_layer_slice_btn)
 
 
@@ -1552,37 +2034,21 @@ func _refresh_layer_bar() -> void:
 	_layer_bar.visible = show_bar
 	if not show_bar:
 		return
-	for i in _layer_buttons.size():
-		var btn: Button = _layer_buttons[i]
-		btn.visible = i < _max_layers
-		var on := i == _active_layer
-		var bsb := StyleBoxFlat.new()
-		bsb.bg_color = Color(0.10, 0.34, 0.42, 0.96) if on else Color(0.05, 0.08, 0.12, 0.85)
-		bsb.border_color = Palette.ACCENT if on else Color(0.20, 0.34, 0.44, 0.55)
-		bsb.set_border_width_all(1)
-		bsb.set_corner_radius_all(5)
-		bsb.content_margin_left = 5
-		bsb.content_margin_right = 5
-		bsb.content_margin_top = 1
-		bsb.content_margin_bottom = 1
-		btn.add_theme_stylebox_override("normal", bsb)
-		btn.add_theme_stylebox_override("hover", bsb)
-		btn.add_theme_color_override("font_color", Color.WHITE if on else Palette.MUTED)
+	if _layer_label != null:
+		_layer_label.text = "L%d/%d" % [_active_layer, _max_layers]
+		_layer_label.add_theme_color_override("font_color", Palette.ACCENT if _active_layer > 0 else Palette.TEXT)
+	if _layer_prev_btn != null:
+		_layer_prev_btn.disabled = _active_layer <= 0
+	if _layer_next_btn != null:
+		_layer_next_btn.disabled = _active_layer >= _max_layers - 1
 	if _layer_slice_btn != null:
 		_layer_slice_btn.set_pressed_no_signal(_layer_slice)
-		var ssb := StyleBoxFlat.new()
-		ssb.bg_color = Color(0.32, 0.22, 0.08, 0.96) if _layer_slice else Color(0.05, 0.08, 0.12, 0.85)
-		ssb.border_color = Palette.WARN if _layer_slice else Color(0.20, 0.34, 0.44, 0.55)
-		ssb.set_border_width_all(1)
-		ssb.set_corner_radius_all(5)
-		ssb.content_margin_left = 5
-		ssb.content_margin_right = 5
-		ssb.content_margin_top = 1
-		ssb.content_margin_bottom = 1
+		var ssb := ThemeFactory.GothicButtonStyle("gold" if _layer_slice else "iron", false, true)
 		_layer_slice_btn.add_theme_stylebox_override("normal", ssb)
 		_layer_slice_btn.add_theme_stylebox_override("hover", ssb)
 		_layer_slice_btn.add_theme_stylebox_override("pressed", ssb)
-		_layer_slice_btn.add_theme_color_override("font_color", Palette.WARN.lightened(0.2) if _layer_slice else Palette.MUTED)
+		if _layer_slice_glyph != null:
+			_layer_slice_glyph.SetKind("eye_slash" if _layer_slice else "eye", Color(0.08, 0.05, 0.02) if _layer_slice else Palette.ACCENT)
 
 
 func _build_reticle() -> void:
@@ -1755,6 +2221,7 @@ func _build_tutorial() -> void:
 	tutorial_guide.StepJumpRequested.connect(func(step: int): TutorialStepJumpRequested.emit(step))
 	tutorial_guide.SkipRequested.connect(func(): TutorialSkipped.emit())
 	tutorial_guide.GoNight1Requested.connect(func(): TutorialGoNight1Requested.emit())
+	tutorial_guide.AutoAssistRequested.connect(func(): TutorialAutoAssistRequested.emit())
 	_root.add_child(tutorial_guide)
 	_tut = tutorial_guide
 
@@ -1803,14 +2270,35 @@ func HighlightTarget(target_name: String, callout_text: String = "", accent: Col
 	if target_name.begins_with("build:"):
 		HighlightBuild(target_name.substr("build:".length()), callout_text)
 		return
+	if target_name.begins_with("upgrade:"):
+		var uid := target_name.substr("upgrade:".length())
+		if _upgrade_panel != null:
+			_upgrade_panel_open = true
+			_upgrade_panel.visible = not IsIntroVisible()
+			_refresh_upgrade_panel()
+		var u_ctrl: Control = null
+		if _upgrade_cards.has(uid):
+			var uentry: Dictionary = _upgrade_cards[uid]
+			u_ctrl = uentry.get("btn") as Control
+			if u_ctrl == null:
+				u_ctrl = uentry.get("card") as Control
+		if u_ctrl == null:
+			u_ctrl = _upgrade_panel
+		if u_ctrl != null and tutorial_guide != null:
+			tutorial_guide.HighlightControl(u_ctrl, callout_text, accent)
+		return
 	var ctrl: Control = null
 	match target_name:
 		"view_button":
 			ctrl = _view_button
-		"lab_start":
+		"lab_start", "summon_boss":
 			ctrl = _skip_prep_button
 		"lab_refill":
 			ctrl = _lab_refill_btn if (_lab_refill_btn != null and _lab_refill_btn.visible) else null
+		"layer_up":
+			if _layer_bar != null:
+				_layer_bar.visible = not IsIntroVisible()
+			ctrl = _layer_next_btn
 		"menu_button":
 			ctrl = _menu_button
 	if ctrl != null and tutorial_guide != null:
@@ -1827,7 +2315,10 @@ func ClearBuildHighlight() -> void:
 
 func PlayTutorialCompleteBanner() -> void:
 	_play_screen_flash(Color(0.55, 0.98, 0.88), 0.20, 0.42)
-	ShowToast("✦ 新手教程完成！继续守完本夜吧！")
+	if sim != null and sim.incremental:
+		ShowToast("✦ 傻瓜式教程完成！尽情建造你的立体鬼晶城邦吧！")
+	else:
+		ShowToast("✦ 新手教程完成！继续守完本夜吧！")
 	UiMotion.ShimmerSweep(_toast_panel, Color(1.0, 0.85, 0.42, 0.60), 0.70)
 
 
@@ -1847,23 +2338,20 @@ func SyncDebugState(hover_cell: Vector2i, selected_cell: Vector2i, cam_summary: 
 
 
 func _build_toast() -> void:
+	_toast_wrap = CenterContainer.new()
+	_toast_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_place(_toast_wrap, 0.0, 0.0, 1.0, 0.0, 260, 14, -260, 48)
+	_root.add_child(_toast_wrap)
+
 	_toast_panel = PanelContainer.new()
 	_toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.032, 0.050, 0.074, 0.92)
-	sb.border_color = Palette.WARN.darkened(0.25)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(8)
-	sb.content_margin_left = 14
-	sb.content_margin_right = 14
-	sb.content_margin_top = 5
-	sb.content_margin_bottom = 5
+	_toast_panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var sb := ThemeFactory.GothicPanelStyle(Palette.BORDER_BRIGHT, Color(0.085, 0.058, 0.118, 0.92), 18, 5, 6)
 	_toast_panel.add_theme_stylebox_override("panel", sb)
 	_toast_panel.visible = false
-	_place(_toast_panel, 0.5, 0, 0.5, 0, -260, 74, 260, 110)
-	_root.add_child(_toast_panel)
+	_toast_wrap.add_child(_toast_panel)
 
-	_toast = _label("", 14, Palette.WARN, true)
+	_toast = _display_label("", 14, Palette.ACCENT)
 	_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_toast_panel.add_child(_toast)
 
@@ -1930,79 +2418,81 @@ func _build_intro() -> void:
 
 	var center := VBoxContainer.new()
 	center.alignment = BoxContainer.ALIGNMENT_CENTER
-	center.add_theme_constant_override("separation", 12)
+	center.add_theme_constant_override("separation", 10)
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	home_center.add_child(center)
 
-	var title := _display_label("鬼  工  厂", 112, Palette.TEXT)
+	var crest := _display_label("✦  哥 特 蒸 汽 · 立 体 魔 工 坊  ✦", 16, Palette.ACCENT)
+	crest.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	crest.add_theme_constant_override("outline_size", 6)
+	crest.add_theme_color_override("font_outline_color", Color(0.04, 0.02, 0.06, 0.96))
+	center.add_child(crest)
+
+	var title := _display_label("鬼  工  厂", 112, Color(0.99, 0.95, 0.85))
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_constant_override("outline_size", 8)
-	title.add_theme_color_override("font_outline_color", Color(0.01, 0.03, 0.05, 0.88))
+	title.add_theme_constant_override("outline_size", 16)
+	title.add_theme_color_override("font_outline_color", Color(0.04, 0.02, 0.06, 0.98))
 	center.add_child(title)
 
-	var english := _mono_label("G H O S T   F A C T O R Y", 15, Palette.MUTED)
+	var english := _mono_label("G H O S T   F A C T O R Y", 16, Palette.ACCENT)
 	english.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	english.add_theme_constant_override("outline_size", 6)
+	english.add_theme_color_override("font_outline_color", Color(0.04, 0.02, 0.06, 0.96))
 	center.add_child(english)
 
 	var rule_wrap := CenterContainer.new()
 	rule_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var rule_row := HBoxContainer.new()
+	rule_row.add_theme_constant_override("separation", 10)
+	rule_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rule_wrap.add_child(rule_row)
+	var d_l := _display_label("✦", 14, Palette.ACCENT)
+	rule_row.add_child(d_l)
 	var rule := ColorRect.new()
-	rule.color = Palette.ACCENT
-	rule.custom_minimum_size = Vector2(240, 2)
+	rule.color = Palette.BORDER_BRIGHT
+	rule.custom_minimum_size = Vector2(210, 2)
+	rule.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	rule_wrap.add_child(rule)
+	rule_row.add_child(rule)
+	var d_r := _display_label("✦", 14, Palette.ACCENT)
+	rule_row.add_child(d_r)
 	center.add_child(rule_wrap)
 
 	var gap_hero := Control.new()
-	gap_hero.custom_minimum_size = Vector2(0, 26)
+	gap_hero.custom_minimum_size = Vector2(0, 28)
 	gap_hero.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	center.add_child(gap_hero)
 
 	var menu_col := VBoxContainer.new()
-	menu_col.add_theme_constant_override("separation", 10)
-	menu_col.custom_minimum_size = Vector2(336, 0)
+	menu_col.add_theme_constant_override("separation", 12)
+	menu_col.custom_minimum_size = Vector2(352, 0)
 	menu_col.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	center.add_child(menu_col)
 
 	_intro_continue = Button.new()
-	_intro_continue.text = "继续守夜"
+	_intro_continue.text = "▶ 启动立体城邦工场"
 	_intro_continue.focus_mode = Control.FOCUS_NONE
-	_intro_continue.custom_minimum_size = Vector2(336, 54)
-	_intro_continue.add_theme_font_size_override("font_size", 16)
-	_intro_continue.add_theme_stylebox_override("normal", _accent_button_style(false))
-	_intro_continue.add_theme_stylebox_override("hover", _accent_button_style(true))
-	_intro_continue.add_theme_color_override("font_color", Color(0.02, 0.05, 0.06))
-	_intro_continue.add_theme_color_override("font_hover_color", Color(0.01, 0.03, 0.04))
+	_intro_continue.custom_minimum_size = Vector2(352, 58)
+	_intro_continue.add_theme_font_override("font", _display)
+	_intro_continue.add_theme_font_size_override("font_size", 20)
+	_intro_continue.add_theme_stylebox_override("normal", ThemeFactory.GothicButtonStyle("gold", false, false))
+	_intro_continue.add_theme_stylebox_override("hover", ThemeFactory.GothicButtonStyle("gold", true, false))
+	_intro_continue.add_theme_color_override("font_color", Color(0.09, 0.05, 0.02))
+	_intro_continue.add_theme_color_override("font_hover_color", Color(0.05, 0.03, 0.01))
 	_intro_continue.pressed.connect(_on_intro_start)
 	UiMotion.AttachButtonJuice(_intro_continue, 1.03)
 	menu_col.add_child(_intro_continue)
 
-	var select_btn := Button.new()
-	select_btn.text = "选择夜幕  →"
-	select_btn.focus_mode = Control.FOCUS_NONE
-	select_btn.custom_minimum_size = Vector2(336, 46)
-	select_btn.add_theme_font_size_override("font_size", 15)
-	select_btn.pressed.connect(func(): ShowStageSelect())
-	UiMotion.AttachButtonJuice(select_btn, 1.03)
-	menu_col.add_child(select_btn)
-
+	# 哥特绯红鎏金副按钮：新手对话教程
 	var intro_tut_btn := Button.new()
-	intro_tut_btn.text = "✦ 新手教程（实战搭建指南）"
+	intro_tut_btn.text = "✦ 新手对话教程"
 	intro_tut_btn.focus_mode = Control.FOCUS_NONE
-	intro_tut_btn.custom_minimum_size = Vector2(336, 44)
-	intro_tut_btn.add_theme_font_size_override("font_size", 14)
-	var itsb := StyleBoxFlat.new()
-	itsb.bg_color = Color(0.16, 0.11, 0.04, 0.94)
-	itsb.border_color = Palette.WARN
-	itsb.set_border_width_all(2)
-	itsb.set_corner_radius_all(8)
-	itsb.shadow_color = Color(Palette.WARN.r, Palette.WARN.g, Palette.WARN.b, 0.25)
-	itsb.shadow_size = 8
-	var itsb_h := itsb.duplicate() as StyleBoxFlat
-	itsb_h.bg_color = Color(0.24, 0.16, 0.05, 0.98)
-	intro_tut_btn.add_theme_stylebox_override("normal", itsb)
-	intro_tut_btn.add_theme_stylebox_override("hover", itsb_h)
-	intro_tut_btn.add_theme_color_override("font_color", Palette.WARN.lightened(0.18))
+	intro_tut_btn.custom_minimum_size = Vector2(352, 48)
+	intro_tut_btn.add_theme_font_override("font", _display)
+	intro_tut_btn.add_theme_font_size_override("font_size", 17)
+	intro_tut_btn.add_theme_stylebox_override("normal", ThemeFactory.GothicButtonStyle("crimson", false, false))
+	intro_tut_btn.add_theme_stylebox_override("hover", ThemeFactory.GothicButtonStyle("crimson", true, false))
+	intro_tut_btn.add_theme_color_override("font_color", Color(0.99, 0.92, 0.76))
 	intro_tut_btn.add_theme_color_override("font_hover_color", Color(1.0, 0.97, 0.88))
 	intro_tut_btn.pressed.connect(func(): IntroTutorialRequested.emit())
 	UiMotion.AttachButtonJuice(intro_tut_btn, 1.03)
@@ -2069,19 +2559,13 @@ func _build_intro() -> void:
 			continue
 		cards_col.add_child(_make_night_card(id))
 
-	# 首页 & 选关页共用的右上角可交互矢量音效图标按钮
+	# 首页右上角哥特锻铁鎏金矢量音效按钮
 	_intro_mute_btn = Button.new()
 	_intro_mute_btn.text = ""
 	_intro_mute_btn.focus_mode = Control.FOCUS_NONE
 	_intro_mute_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	var msb := StyleBoxFlat.new()
-	msb.bg_color = Color(0.035, 0.060, 0.088, 0.92)
-	msb.border_color = Color(0.24, 0.46, 0.56, 0.80)
-	msb.set_border_width_all(1)
-	msb.set_corner_radius_all(10)
-	var msb_h := msb.duplicate() as StyleBoxFlat
-	msb_h.bg_color = Color(0.075, 0.130, 0.180, 0.96)
-	msb_h.border_color = Palette.ACCENT
+	var msb := ThemeFactory.GothicButtonStyle("iron", false, true)
+	var msb_h := ThemeFactory.GothicButtonStyle("iron", true, true)
 	_intro_mute_btn.add_theme_stylebox_override("normal", msb)
 	_intro_mute_btn.add_theme_stylebox_override("hover", msb_h)
 	_intro_mute_btn.add_theme_stylebox_override("pressed", msb_h)
@@ -2100,18 +2584,7 @@ func _build_intro() -> void:
 
 
 func _accent_button_style(hovered: bool, compact: bool = false) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Palette.ACCENT.lightened(0.10) if hovered else Palette.ACCENT
-	sb.border_color = Palette.ACCENT.lightened(0.35)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(7 if compact else 8)
-	sb.content_margin_left = 10 if compact else 16
-	sb.content_margin_right = 10 if compact else 16
-	sb.content_margin_top = 4 if compact else 10
-	sb.content_margin_bottom = 4 if compact else 10
-	sb.shadow_color = Color(Palette.ACCENT.r, Palette.ACCENT.g, Palette.ACCENT.b, 0.22)
-	sb.shadow_size = 6 if compact else 10
-	return sb
+	return ThemeFactory.GothicButtonStyle("gold", hovered, compact)
 
 
 func _make_night_card(level_id: String) -> Panel:
@@ -2276,7 +2749,7 @@ func _build_menu() -> void:
 	_root.add_child(_menu)
 
 	var dim := ColorRect.new()
-	dim.color = Color(0.015, 0.025, 0.04, 0.76)
+	dim.color = Color(0.035, 0.020, 0.052, 0.78)
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_menu.add_child(dim)
 
@@ -2287,7 +2760,8 @@ func _build_menu() -> void:
 
 	var panel := _panel()
 	_menu_panel = panel
-	panel.custom_minimum_size = Vector2(540, 0)
+	panel.add_theme_stylebox_override("panel", ThemeFactory.GothicPanelStyle(Palette.BORDER_BRIGHT, Color(0.092, 0.066, 0.122, 0.97), 16, 14, 6))
+	panel.custom_minimum_size = Vector2(548, 0)
 	wrap.add_child(panel)
 
 	var col := VBoxContainer.new()
@@ -2296,7 +2770,7 @@ func _build_menu() -> void:
 
 	var head := HBoxContainer.new()
 	col.add_child(head)
-	var mtitle := _display_label("工场设置与操作提示", 24, Palette.TEXT)
+	var mtitle := _display_label("✦ 工场设置与操作提示", 24, Palette.ACCENT)
 	mtitle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(mtitle)
 	var xbtn := Button.new()
@@ -2308,14 +2782,14 @@ func _build_menu() -> void:
 
 	col.add_child(_hline())
 
-	# 手记完成度区块（按用户截图标注收纳到右上角设置面板中）
+	# 手记完成度区块
 	var codex_box := PanelContainer.new()
 	var csb := StyleBoxFlat.new()
-	csb.bg_color = Color(0.032, 0.060, 0.088, 0.92)
-	csb.border_color = Color(Palette.ACCENT.r, Palette.ACCENT.g, Palette.ACCENT.b, 0.45)
+	csb.bg_color = Color(0.125, 0.090, 0.158, 0.94)
+	csb.border_color = Palette.BORDER
 	csb.set_border_width_all(1)
 	csb.border_width_left = 3
-	csb.set_corner_radius_all(8)
+	csb.set_corner_radius_all(5)
 	csb.content_margin_left = 12
 	csb.content_margin_right = 12
 	csb.content_margin_top = 8
@@ -2328,14 +2802,14 @@ func _build_menu() -> void:
 	codex_box.add_child(ccol)
 	var crow := HBoxContainer.new()
 	ccol.add_child(crow)
-	_menu_codex_label = _mono_label("手记完成度 · 怪机器 0/5 · 规律 0/6", 12, Palette.ACCENT)
+	_menu_codex_label = _mono_label("手记完成度 · 怪机器 0/5 · 规律 0/6", 13, Palette.ACCENT)
 	_menu_codex_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	crow.add_child(_menu_codex_label)
 	var open_codex := Button.new()
 	open_codex.text = "打开手记 (J)"
 	open_codex.focus_mode = Control.FOCUS_NONE
-	open_codex.custom_minimum_size = Vector2(98, 26)
-	open_codex.add_theme_font_size_override("font_size", 11)
+	open_codex.custom_minimum_size = Vector2(104, 28)
+	open_codex.add_theme_font_size_override("font_size", 12)
 	open_codex.pressed.connect(func(): ToggleCodex())
 	crow.add_child(open_codex)
 
@@ -2344,9 +2818,9 @@ func _build_menu() -> void:
 	_menu_codex_bar.max_value = 11
 	_menu_codex_bar.value = 0
 	_menu_codex_bar.show_percentage = false
-	_menu_codex_bar.custom_minimum_size = Vector2(0, 6)
+	_menu_codex_bar.custom_minimum_size = Vector2(0, 7)
 	var pbg := StyleBoxFlat.new()
-	pbg.bg_color = Color(0.05, 0.08, 0.12)
+	pbg.bg_color = Color(0.06, 0.04, 0.08)
 	pbg.set_corner_radius_all(3)
 	var pfill := StyleBoxFlat.new()
 	pfill.bg_color = Palette.ACCENT
@@ -2355,13 +2829,13 @@ func _build_menu() -> void:
 	_menu_codex_bar.add_theme_stylebox_override("fill", pfill)
 	ccol.add_child(_menu_codex_bar)
 
-	# 精简操作提示区块（替代原第一人称悬浮条与底部长热键条）
+	# 精简操作提示区块
 	var tips_box := PanelContainer.new()
 	var tsb := StyleBoxFlat.new()
-	tsb.bg_color = Color(0.030, 0.050, 0.074, 0.88)
+	tsb.bg_color = Color(0.115, 0.084, 0.148, 0.90)
 	tsb.border_color = Palette.BORDER
 	tsb.set_border_width_all(1)
-	tsb.set_corner_radius_all(8)
+	tsb.set_corner_radius_all(5)
 	tsb.content_margin_left = 12
 	tsb.content_margin_right = 12
 	tsb.content_margin_top = 8
@@ -2441,8 +2915,10 @@ func _build_menu() -> void:
 
 	col.add_child(_hline())
 
+	var is_inc := sim != null and sim.incremental
 	var btn_resume := Button.new()
-	btn_resume.text = "继续守夜"
+	_menu_resume_btn = btn_resume
+	btn_resume.text = "继续建造" if is_inc else "继续守夜"
 	btn_resume.focus_mode = Control.FOCUS_NONE
 	btn_resume.custom_minimum_size = Vector2(0, 38)
 	btn_resume.add_theme_stylebox_override("normal", _accent_button_style(false, true))
@@ -2467,21 +2943,39 @@ func _build_menu() -> void:
 	row1.add_child(btn_tut)
 
 	var btn_rollback := Button.new()
+	_menu_rollback_btn = btn_rollback
 	btn_rollback.text = "回溯本波"
 	btn_rollback.focus_mode = Control.FOCUS_NONE
 	btn_rollback.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_rollback.custom_minimum_size = Vector2(0, 34)
+	btn_rollback.visible = not is_inc
 	btn_rollback.pressed.connect(func():
 		_menu.visible = false
 		RestoreRequested.emit()
 	)
 	row1.add_child(btn_rollback)
 
+	var btn_eye_menu := Button.new()
+	btn_eye_menu.text = "切换自由视角 (Tab)"
+	btn_eye_menu.focus_mode = Control.FOCUS_NONE
+	btn_eye_menu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_eye_menu.custom_minimum_size = Vector2(0, 34)
+	btn_eye_menu.visible = is_inc
+	btn_eye_menu.pressed.connect(func():
+		_menu.visible = false
+		if _eye_mode:
+			PlanModeRequested.emit()
+		else:
+			EyeModeRequested.emit()
+	)
+	row1.add_child(btn_eye_menu)
+
 	var row2 := HBoxContainer.new()
 	row2.add_theme_constant_override("separation", 8)
 	col.add_child(row2)
 	var btn_restart := Button.new()
-	btn_restart.text = "重开本夜"
+	_menu_restart_btn = btn_restart
+	btn_restart.text = "重开城邦" if is_inc else "重开本夜"
 	btn_restart.focus_mode = Control.FOCUS_NONE
 	btn_restart.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_restart.custom_minimum_size = Vector2(0, 34)
@@ -2492,7 +2986,7 @@ func _build_menu() -> void:
 	row2.add_child(btn_restart)
 
 	var btn_title := Button.new()
-	btn_title.text = "返回主菜单"
+	btn_title.text = "返回主界面"
 	btn_title.focus_mode = Control.FOCUS_NONE
 	btn_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_title.custom_minimum_size = Vector2(0, 34)
@@ -2535,7 +3029,7 @@ func _build_help() -> void:
 	_root.add_child(_help)
 
 	var dim := ColorRect.new()
-	dim.color = Color(0.015, 0.025, 0.04, 0.82)
+	dim.color = Color(0.030, 0.018, 0.048, 0.84)
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_help.add_child(dim)
 
@@ -2546,42 +3040,100 @@ func _build_help() -> void:
 
 	var panel := _panel()
 	_help_panel = panel
-	panel.custom_minimum_size = Vector2(640, 0)
+	panel.add_theme_stylebox_override("panel", ThemeFactory.GothicPanelStyle(Palette.BORDER_BRIGHT, Color(0.088, 0.064, 0.120, 0.98), 18, 14, 6))
+	panel.custom_minimum_size = Vector2(760, 0)
 	wrap.add_child(panel)
 
 	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 7)
+	col.add_theme_constant_override("separation", 8)
 	panel.add_child(col)
-	col.add_child(_display_label("玩法与操作", 24, Palette.TEXT))
-	var loop := _label("循环：机关顶鬼 → 鬼立正 → 脉冲充能/伤魅 → 传送带 + 装卸臂自转闭环。两只同频鬼叠出金白清场线，越线瞬杀一切魅。", 13, Palette.ACCENT)
-	loop.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	loop.custom_minimum_size = Vector2(580.0, 0.0)
-	col.add_child(loop)
-	col.add_child(_hline())
-	var rows := [
-		["建造与挪位", "选底部卡牌左键落子；按住传送带拖拽连铺，按住机器拖拽挪位微调波场"],
-		["拿晶与插槽", "左键拖充能鬼晶进机关槽（拖到满槽可一键互换）；右键机关取晶或取消"],
-		["旋转与拆除", "X 开关拆除模式（左键点拆 / 按住扫过连拆）；悬停按 Del 或 Shift+右键秒拆；R 旋转"],
-		["自由与俯视", "Tab 切自由视角：WASD 移 · Space/Ctrl 升降 · Shift 加速 · 右/中键环视 · 滚轮推拉"],
-		["战斗与工具", "F 提前开波 · 空格/P 暂停 · C 切 1×/2× 倍速 · [ / ] 切层 · Z 透视 · J 手记"],
+
+	var head := HBoxContainer.new()
+	col.add_child(head)
+	var htitle := _display_label("✦ 鬼工厂 · 触发条件与闭环速查图鉴", 24, Palette.ACCENT)
+	htitle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(htitle)
+	var xbtn := Button.new()
+	xbtn.text = "×"
+	xbtn.focus_mode = Control.FOCUS_NONE
+	xbtn.custom_minimum_size = Vector2(30, 28)
+	xbtn.pressed.connect(func(): _help.visible = false)
+	head.add_child(xbtn)
+
+	# 区块 1：极简传送带直连闭环
+	var loop_box := PanelContainer.new()
+	var lsb := StyleBoxFlat.new()
+	lsb.bg_color = Color(0.135, 0.095, 0.170, 0.95)
+	lsb.border_color = Palette.SPIRIT
+	lsb.set_border_width_all(1)
+	lsb.border_width_left = 4
+	lsb.set_corner_radius_all(5)
+	lsb.content_margin_left = 12
+	lsb.content_margin_right = 12
+	lsb.content_margin_top = 8
+	lsb.content_margin_bottom = 8
+	loop_box.add_theme_stylebox_override("panel", lsb)
+	col.add_child(loop_box)
+	var lcol := VBoxContainer.new()
+	lcol.add_theme_constant_override("separation", 4)
+	loop_box.add_child(lcol)
+	lcol.add_child(_display_label("① 物流线怎么搭？（3 步秒懂，紧贴机关画个圈就行！）", 14, Palette.SPIRIT))
+	var ltext := _label("【第 1 步】紧贴机关旁边，按住左键用【传送带】一笔拖出闭合环（如 2×2 四格环），接通瞬间轨道会亮起金青流光！\n【第 2 步】把 1～2 颗备用【鬼晶】放上传送带，再给机关槽插 1 颗满电鬼晶启动。\n【第 3 步】机关耗尽空晶（变暗）自动吐上传送带 ➔ 经过发波鬼闪亮充满 ➔ 机关自动吸回满晶永动！\n※ 进阶【装卸臂】：无需死记朝向！摆在传送带与多台机关之间，即可跨格、跨 ±1 层给高塔自动高速换晶。", 12, Color(0.96, 0.94, 0.88))
+	ltext.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ltext.custom_minimum_size = Vector2(700.0, 0.0)
+	lcol.add_child(ltext)
+
+	# 区块 2：5 种鬼触发条件一览
+	col.add_child(_display_label("② 5 种鬼触发条件一览（机关箭头对准就能推，不用找脚侧！）", 14, Palette.ACCENT))
+	var ghost_rows := [
+		["翘脚鬼", "在旁边放「顶足 / 长撬 / 下方顶升」对准它即可 ➔ 每 2s 跳起发波伤魅，并给传送带上的空晶充能"],
+		["接力鬼", "免机关！直接摆在任意发波鬼的光圈内 ➔ 被波扫到后 360° 旋身自动接力再发一圈波"],
+		["锤鬼", "任意「顶足 / 长撬」对准它推动即可（按 R 调挥锤方向）➔ 挥重锤砸向前方邻格发强波，专砸「摆锤鬼」"],
+		["摆锤鬼", "普通机关推不动！必须让「锤鬼」从旁边重砸它 ➔ 被砸出大幅钟摆荡动后高频连发强脉冲"],
+		["锚鬼", "任意【2 台机关】同时对准它（双侧顶足，或下方顶升+侧面顶足）➔ 顿地放出 2.3 超大振幅强波"],
 	]
-	for row in rows:
-		var line := HBoxContainer.new()
-		line.add_theme_constant_override("separation", 12)
-		var key := _label(row[0], 13, Palette.ACCENT, true)
-		key.custom_minimum_size = Vector2(96, 0)
-		line.add_child(key)
-		var desc := _label(row[1], 12, Palette.TEXT)
-		desc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		desc.custom_minimum_size = Vector2(468.0, 0.0)
-		line.add_child(desc)
-		col.add_child(line)
+	for grow in ghost_rows:
+		var gline := HBoxContainer.new()
+		gline.add_theme_constant_override("separation", 10)
+		var gkey := _label(String(grow[0]), 13, Palette.SPIRIT, true)
+		gkey.custom_minimum_size = Vector2(78, 0)
+		gline.add_child(gkey)
+		var gdesc := _label(String(grow[1]), 12, Palette.TEXT)
+		gdesc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		gdesc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		gdesc.custom_minimum_size = Vector2(612.0, 0.0)
+		gline.add_child(gdesc)
+		col.add_child(gline)
+
+	col.add_child(_hline())
+
+	# 区块 3：3 种机关 & 立体叠高查看底层
+	col.add_child(_display_label("③ 3 种机关 & 叠高高塔后看清底层", 14, Palette.ACCENT))
+	var tool_rows := [
+		["顶足 / 长撬", "顶足伸出黄铜推杆顶 1 格；长撬伸出 2 格同时顶两只鬼；均需插有电鬼晶供电"],
+		["顶升 / 升降梯", "顶升机放龙门架正下方穿架直顶上层鬼；升降梯把底层充满电的鬼晶垂直送上二/三层"],
+		["看清底层布置", "叠高后点右下【◀ / ▶】或按 [ / ] 切回 L0 底层时，会自动隐藏上层遮挡；按 Z 随时开关全塔视图"],
+		["快捷操作", "悬停底栏任意卡牌立显触发公式 · 拖曳连铺传送带 · R 旋转 · X 连续拆除 · Tab 自由视角"],
+	]
+	for trow in tool_rows:
+		var tline := HBoxContainer.new()
+		tline.add_theme_constant_override("separation", 10)
+		var tkey := _label(String(trow[0]), 12, Palette.ACCENT, true)
+		tkey.custom_minimum_size = Vector2(96, 0)
+		tline.add_child(tkey)
+		var tdesc := _label(String(trow[1]), 12, Palette.TEXT)
+		tdesc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tdesc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		tdesc.custom_minimum_size = Vector2(594.0, 0.0)
+		tline.add_child(tdesc)
+		col.add_child(tline)
+
 	var buttons := HBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 8)
 	var replay := Button.new()
 	replay.text = "重看新手教程"
 	replay.focus_mode = Control.FOCUS_NONE
+	replay.custom_minimum_size = Vector2(0, 34)
 	replay.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	replay.pressed.connect(func():
 		_help.visible = false
@@ -2589,9 +3141,13 @@ func _build_help() -> void:
 	)
 	buttons.add_child(replay)
 	var close := Button.new()
-	close.text = "关闭"
+	close.text = "懂了，继续建厂 (H / Esc)"
 	close.focus_mode = Control.FOCUS_NONE
+	close.custom_minimum_size = Vector2(0, 34)
 	close.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	close.add_theme_stylebox_override("normal", ThemeFactory.GothicButtonStyle("gold", false, true))
+	close.add_theme_stylebox_override("hover", ThemeFactory.GothicButtonStyle("gold", true, true))
+	close.add_theme_color_override("font_color", Color(0.08, 0.05, 0.02))
 	close.pressed.connect(func(): _help.visible = false)
 	buttons.add_child(close)
 	col.add_child(buttons)
@@ -2882,6 +3438,55 @@ func _on_outlaw_razed(_cell: Vector2i, kind: String) -> void:
 	ShowToast("一处越界%s被魅拆了" % label)
 
 
+func _on_upgrade_purchased(upgrade_id: String, new_level: int, _cost: int) -> void:
+	if upgrade_id == "expand_layers":
+		return # LayersExpanded 会给出更直观的限高提示
+	var def := GameData.Upgrade(upgrade_id)
+	var uname := String(def.get("name", upgrade_id))
+	ShowToast("⬆ %s → Lv.%d" % [uname, new_level])
+
+
+func _on_layers_expanded(new_max_layers: int) -> void:
+	SetLayerState(_active_layer, new_max_layers, _layer_slice)
+	ShowToast("⬆ 建筑限高提升至 %d 层！" % new_max_layers)
+
+
+func _on_tier_advanced(new_tier: int, unlocked_ids: Array) -> void:
+	_play_screen_flash(Color(1.0, 0.88, 0.42), 0.24, 0.45)
+	if not unlocked_ids.is_empty():
+		var names: Array = []
+		for raw_id in unlocked_ids:
+			names.append(GameData.DisplayName(String(raw_id)))
+		ShowToast("✦ 晋升第 %d 阶！解锁新图纸：%s" % [new_tier, "、".join(names)])
+	else:
+		ShowToast("✦ 晋升第 %d 阶！" % new_tier)
+
+
+func _on_tier_boss_summoned(tier_num: int, _enemy_id: int) -> void:
+	_play_screen_flash(Color(1.0, 0.45, 0.25), 0.22, 0.40)
+	ShowToast("⚔ 第 %d 阶魅王降临！" % tier_num)
+
+
+func _on_tier_boss_retreated(_tier_num: int) -> void:
+	ShowToast("魅王暂退 · 升级工场后再来挑战！")
+
+
+func _on_blueprints_unlocked(ids: Array) -> void:
+	if ids.is_empty():
+		return
+	var names: Array = []
+	for raw_id in ids:
+		var tid := String(raw_id)
+		names.append(GameData.DisplayName(tid))
+		if _buttons.has(tid):
+			var c: Control = _buttons[tid]
+			c.visible = true
+			UiMotion.PopIn(c, 0.26, 0.82, 10.0)
+			UiMotion.ShimmerSweep(c, Color(1.0, 0.88, 0.50, 0.65), 0.70)
+	ShowToast("✦ 解锁新图纸：%s" % "、".join(names))
+	UiMotion.ShimmerSweep(_toast_panel, Color(1.0, 0.86, 0.45, 0.60), 0.65)
+
+
 func _on_run_failed(reason: String) -> void:
 	_overlay_title.add_theme_color_override("font_color", Palette.DANGER)
 	var endless_line := ""
@@ -2948,7 +3553,7 @@ func _on_run_cleared() -> void:
 		disc_note,
 	]
 	var next_id := String(sim.level.get("next_level", ""))
-	var has_next := not next_id.is_empty() and not GameData.Level(next_id).is_empty()
+	var has_next := not next_id.is_empty() and GameData.LevelIds().has(next_id) and not GameData.Level(next_id).is_empty()
 	_reset_overlay_primary()
 	if has_next:
 		var next_name := String(GameData.Level(next_id).get("name", next_id))
@@ -3064,8 +3669,8 @@ func _mono_label(text: String, size: int, color: Color) -> Label:
 
 func _vline() -> ColorRect:
 	var line := ColorRect.new()
-	line.color = Color(0.20, 0.36, 0.46, 0.36)
-	line.custom_minimum_size = Vector2(1, 24)
+	line.color = Color(0.72, 0.56, 0.28, 0.44)
+	line.custom_minimum_size = Vector2(1, 28)
 	line.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return line
@@ -3073,9 +3678,9 @@ func _vline() -> ColorRect:
 
 func _stat_box(caption: String, value: Label) -> VBoxContainer:
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", -1)
+	box.add_theme_constant_override("separation", 0)
 	box.alignment = BoxContainer.ALIGNMENT_CENTER
-	box.add_child(_label(caption, 10, Palette.MUTED))
+	box.add_child(_label(caption, 11, Palette.MUTED))
 	box.add_child(value)
 	return box
 
@@ -3128,6 +3733,73 @@ func _place(c: Control, al: float, at: float, ar: float, ab: float, ol: float, o
 	c.offset_top = ot
 	c.offset_right = or_
 	c.offset_bottom = ob
+
+
+## 精巧哥特矢量 HUD 勋章图标（取代满屏快捷键文字按钮）。
+class _HudGlyph:
+	extends Control
+	var _kind: String = "menu"
+	var _col: Color = Palette.ACCENT
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func SetKind(k: String, col: Color) -> void:
+		if _kind == k and _col == col:
+			return
+		_kind = k
+		_col = col
+		queue_redraw()
+
+	func _draw() -> void:
+		var c := size * 0.5
+		var r := minf(size.x, size.y) * 0.34
+		match _kind:
+			"coin":
+				var pts := PackedVector2Array([
+					c + Vector2(0, -r * 1.15), c + Vector2(r * 0.85, 0),
+					c + Vector2(0, r * 1.15), c + Vector2(-r * 0.85, 0),
+				])
+				draw_colored_polygon(pts, _col)
+				draw_polyline(PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[0]]), Color(1.0, 0.97, 0.82), 1.5, true)
+			"upgrade":
+				draw_polyline(PackedVector2Array([
+					c + Vector2(-r * 0.78, r * 0.12), c + Vector2(0, -r * 0.76), c + Vector2(r * 0.78, r * 0.12),
+				]), _col, 2.6, true)
+				draw_polyline(PackedVector2Array([
+					c + Vector2(-r * 0.52, r * 0.72), c + Vector2(0, r * 0.10), c + Vector2(r * 0.52, r * 0.72),
+				]), Color(_col.r, _col.g, _col.b, 0.78), 2.2, true)
+			"dismantle":
+				var d := r * 0.68
+				draw_line(c + Vector2(-d, -d), c + Vector2(d, d), _col, 2.6, true)
+				draw_line(c + Vector2(d, -d), c + Vector2(-d, d), _col, 2.6, true)
+			"pause":
+				draw_rect(Rect2(c.x - r * 0.56, c.y - r * 0.72, r * 0.36, r * 1.44), _col, true)
+				draw_rect(Rect2(c.x + r * 0.20, c.y - r * 0.72, r * 0.36, r * 1.44), _col, true)
+			"play":
+				var tri := PackedVector2Array([
+					c + Vector2(-r * 0.48, -r * 0.75),
+					c + Vector2(r * 0.80, 0.0),
+					c + Vector2(-r * 0.48, r * 0.75),
+				])
+				draw_colored_polygon(tri, _col)
+			"help":
+				draw_arc(c + Vector2(0, -r * 0.30), r * 0.44, PI * 1.05, TAU + 0.45, 16, _col, 2.4, true)
+				draw_line(c + Vector2(0, r * 0.12), c + Vector2(0, r * 0.36), _col, 2.4, true)
+				draw_circle(c + Vector2(0, r * 0.72), 2.0, _col)
+			"eye", "eye_slash":
+				draw_arc(c + Vector2(0, r * 0.45), r * 1.05, PI * 1.22, PI * 1.78, 16, _col, 2.1, true)
+				draw_arc(c + Vector2(0, -r * 0.45), r * 1.05, PI * 0.22, PI * 0.78, 16, _col, 2.1, true)
+				draw_circle(c, r * 0.28, _col)
+				if _kind == "eye_slash":
+					draw_line(c + Vector2(-r * 0.78, r * 0.65), c + Vector2(r * 0.78, -r * 0.65), _col, 2.3, true)
+			_:
+				# 齿轮设置图标
+				draw_arc(c, r * 0.56, 0.0, TAU, 18, _col, 2.4, true)
+				draw_circle(c, r * 0.20, _col)
+				for i in 6:
+					var a := TAU * float(i) / 6.0
+					draw_line(c + Vector2(cos(a), sin(a)) * (r * 0.62), c + Vector2(cos(a), sin(a)) * (r * 0.96), _col, 2.6, true)
 
 
 ## 右上角可交互矢量音效图标（扬声器 + 声波弧 / 静音斜杠）。

@@ -33,6 +33,10 @@ var layer: int = 0
 var facing: int = 0  # 0=+x, 1=+z, 2=-x, 3=-z，即「向哪边翘」
 var base: Vector2 = Vector2.ZERO
 var elevation_range_bonus: float = 0.0
+var elevation_amp_bonus: float = 0.0
+var global_amp_mult: float = 1.0
+var global_range_mult: float = 1.0
+var global_tempo_mult: float = 1.0
 
 var kind: String = KIND_TILT
 var contacts_required: int = 1
@@ -229,19 +233,20 @@ func IsTiltLike() -> bool:
 	return kind == KIND_TILT or kind == KIND_MULTI or kind == KIND_BRACE
 
 
-## 当前生效的固有周期（机关改写优先）。
+## 当前生效的固有周期（机关改写优先，叠加全局节拍倍率）。
 func EffPeriod() -> float:
-	return period_override if period_override > 0.0 else pulse_period
+	var base_p := period_override if period_override > 0.0 else pulse_period
+	return base_p / maxf(0.2, global_tempo_mult)
 
 
-## 当前生效的脉冲振幅（机关放大后）。
+## 当前生效的脉冲振幅（机关放大 + 高层振幅加成 + 全局波幅倍率）。
 func EffAmplitude() -> float:
-	return pulse_amplitude * amp_mult
+	return pulse_amplitude * amp_mult * (1.0 + float(layer) * elevation_amp_bonus) * global_amp_mult
 
 
-## 当前生效的射程（机关延长 + 高层俯射加成）。
+## 当前生效的射程（机关延长 + 高层俯射加成 + 全局射程倍率）。
 func EffRange() -> float:
-	return pulse_range * range_mult * (1.0 + float(layer) * elevation_range_bonus)
+	return pulse_range * range_mult * (1.0 + float(layer) * elevation_range_bonus) * global_range_mult
 
 
 ## 推进一个物理步长。push_torque 为外部机关施加的力矩（负=往下压脚，正=推身体）。

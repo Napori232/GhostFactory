@@ -119,7 +119,7 @@ static func RunLevel(level_id: String, units: int = REFERENCE_UNITS, max_seconds
 
 ## 用一份关卡字典直接跑（数值模型的 before/after 对比用；不改 GameData）。
 static func RunLevelData(level: Dictionary, units: int = REFERENCE_UNITS, max_seconds: float = MAX_SIM_SECONDS) -> Dictionary:
-	if level.is_empty():
+	if level.is_empty() or bool(level.get("incremental", false)):
 		return {}
 	var level_id := String(level.get("id", "?"))
 	var sim := Sim.new()
@@ -405,7 +405,7 @@ static func WaveRows() -> Array:
 	for level_id in GameData.LevelIds():
 		var id := String(level_id)
 		var level := GameData.Level(id)
-		if level.is_empty():
+		if level.is_empty() or bool(level.get("incremental", false)):
 			continue
 		var waves: Array = level.get("waves", [])
 		var rewards: Array = level.get("rewards", [])
@@ -474,13 +474,15 @@ static func FormatSummary(units: int = REFERENCE_UNITS) -> String:
 	lines.append("level state    battle_s  player_s  breach  waves  charged/m  spent/m  net/m  pulses  bubble(cost)  cover@open  retries@boss")
 	for level_id in GameData.LevelIds():
 		var id := String(level_id)
+		var level := GameData.Level(id)
+		if level.is_empty() or bool(level.get("incremental", false)):
+			continue
 		var run := RunLevel(id, units)
 		var bubble := BubbleBudget(id)
 		var waves: Array = run.get("waves", [])
 		var combat := 0.0
 		for w in waves:
 			combat += float(w.get("combat", 0.0))
-		var level := GameData.Level(id)
 		var open_units := AffordableUnits(int(level.get("budget", 0)))
 		var boss_budget: int = int(level.get("budget", 0))
 		var rewards_list: Array = level.get("rewards", [])

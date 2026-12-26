@@ -23,12 +23,23 @@ var _lock_mats: Array = []
 var _prop_pad_mat: StandardMaterial3D
 var _buff_ring: MeshInstance3D
 var _buff_ring_mat: StandardMaterial3D
+var _state_label: Label3D
 var _body_color: Color = Color(0.47, 0.83, 1.0)
 var _glow_color: Color = Color(0.78, 0.95, 1.0)
 var _art_anim: AnimationPlayer
 var _art_glow_mats: Array = []
 var _art_sprite: Sprite3D
+var _base_sprite_scale: Vector3 = Vector3.ONE
+var _base_sprite_pos: Vector3 = Vector3.ZERO
+var _pop_t: float = 0.0
+var _last_now: float = -1.0
 var _was_standing: bool = false
+var _pulse_kick: float = 0.0
+var _stand_kick: float = 0.0
+var _strike_kick: float = 0.0
+var _struck_kick: float = 0.0
+var _spark_node: Node3D
+var _spark_mat: StandardMaterial3D
 
 
 func Bind(sim: Sim, ghost_id: int) -> void:
@@ -54,6 +65,8 @@ func _build(g: SimGhost) -> void:
 	_art_anim = null
 	_art_glow_mats.clear()
 	_art_sprite = null
+	_pop_t = 0.0
+	_last_now = -1.0
 
 	# 优先加载 Assets/Art 外部 3D 模型或 2.5D 立绘；缺失时无缝回退程序化造型
 	var art := ArtRegistry.InstantiateVisual("ghost", g.type_id, body_size.y)
@@ -63,9 +76,20 @@ func _build(g: SimGhost) -> void:
 		_art_anim = art.get("anim") as AnimationPlayer
 		_art_glow_mats = art.get("glow_mats", [])
 		_art_sprite = art.get("sprite") as Sprite3D
+		if _art_sprite != null:
+			_base_sprite_scale = _art_sprite.scale
+			_base_sprite_pos = _art_sprite.position
+			_body.rotation.x = -1.45
 		_stand_emission = 0.65
+		if g.IsTiltLike():
+			_build_foot(body_color)
+		if g.IsTopple():
+			_build_slam_arrow()
+		if g.IsMultiContact():
+			_build_standee_locks(glow_color)
 		_build_ring(glow_color)
 		_build_buff_ring()
+		_build_trigger_spark(glow_color)
 		return
 
 	_body = Node3D.new()
@@ -113,8 +137,11 @@ func _build(g: SimGhost) -> void:
 	# 只有「顶脚立正」型鬼才画发光翡翠脚垫，避免给接力鬼/锤鬼/摆锤鬼制造误导
 	if g.IsTiltLike():
 		_build_foot(body_color)
+	if g.IsTopple():
+		_build_slam_arrow()
 	_build_ring(glow_color)
 	_build_buff_ring()
+	_build_trigger_spark(glow_color)
 
 
 func _build_lean(body_color: Color, body_size: Vector3) -> void:
@@ -523,6 +550,83 @@ func _build_buff_ring() -> void:
 	add_child(_buff_ring)
 
 
+func _build_slam_arrow() -> void:
+	# 锤鬼前方橙色重砸方向标：一眼标明「从背后推倒它，就会向前砸中这一格」
+	var mat := Palette.Glow(Palette.WARN, 1.35)
+	var wm := BoxMesh.new()
+	wm.size = Vector3(0.24, 0.03, 0.06)
+	for side in [-1.0, 1.0]:
+		var w := MeshInstance3D.new()
+		w.mesh = wm
+		w.material_override = mat
+		w.position = Vector3(0.08 * side, 0.04, 0.44)
+		w.rotation.y = 0.68 * side
+		w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(w)
+
+
+func _build_standee_locks(glow_color: Color) -> void:
+	# 锚鬼底座两侧 2 颗物理黄铜锁晶（1/2 支撑亮 1 颗，2/2 支撑双亮，零浮字！）
+	var sm := SphereMesh.new()
+	sm.radius = 0.085
+	sm.height = 0.17
+	sm.radial_segments = 10
+	sm.rings = 5
+	for side in [-1.0, 1.0]:
+		var orb := MeshInstance3D.new()
+		orb.mesh = sm
+		var lmat := Palette.Glow(glow_color, 0.05)
+		orb.material_override = lmat
+		orb.position = Vector3(0.38 * side, 0.22, 0.0)
+		orb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(orb)
+		_lock_mats.append(lmat)
+
+
+func _build_state_label() -> void:
+	# 保留空壳防止旧调用报错；不在 3D 场景中浮空堆砌系统文字。
+	_state_label = null
+
+
+func _build_trigger_spark(glow_color: Color) -> void:
+	# 触发瞬间的精巧星芒爆发标（紧贴角色头顶，只亮 0.35 秒，绝不遮挡视野）
+	_spark_node = Node3D.new()
+	_spark_node.position = Vector3(0.0, 1.18, 0.0)
+	_spark_node.visible = false
+	add_child(_spark_node)
+	_spark_mat = Palette.Glow(glow_color.lightened(0.22), 1.65)
+	_spark_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.32, 0.055, 0.055)
+	for ang in [0.0, PI * 0.5, PI * 0.25, -PI * 0.25]:
+		var ray := MeshInstance3D.new()
+		ray.mesh = bm
+		ray.rotation.z = float(ang)
+		ray.material_override = _spark_mat
+		ray.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_spark_node.add_child(ray)
+
+
+## 发出脉冲时的鲜明角色触发动画（跳跃 / 360° 旋身 / 重锤砸下 / 震地顿足）。
+func PlayPulseAnim() -> void:
+	_pulse_kick = 1.0
+
+
+## 从歪斜被顶起立正瞬间的回弹动画。
+func PlayStandAnim() -> void:
+	_stand_kick = 1.0
+
+
+## 锤鬼向前重砸邻格的挥砸动作。
+func PlayStrikeAnim() -> void:
+	_strike_kick = 1.0
+
+
+## 摆锤鬼或邻鬼被重锤砸中的受击甩动动画。
+func PlayStruckAnim() -> void:
+	_struck_kick = 1.0
+
+
 func _build_ring(glow_color: Color) -> void:
 	_ring = MeshInstance3D.new()
 	var torus := TorusMesh.new()
@@ -539,17 +643,46 @@ func _build_ring(glow_color: Color) -> void:
 	add_child(_ring)
 
 
+static func _ease_out_back(t: float) -> float:
+	var c1 := 1.70158
+	var c3 := c1 + 1.0
+	var x := t - 1.0
+	return 1.0 + c3 * x * x * x + c1 * x * x
+
+
 func Sync(sim: Sim, now: float) -> void:
 	var g: SimGhost = sim.ghosts.get(id)
 	if g == null:
 		visible = false
 		return
 	visible = true
+	var dt := 0.016
+	if _last_now >= 0.0:
+		dt = clampf(now - _last_now, 0.0, 0.1)
+	_last_now = now
 	position = Vector3(g.base.x, sim.grid.LayerY(g.layer), g.base.y)
 	_lean = g.LeanDir()
 	rotation.y = atan2(_lean.x, _lean.y)
+	_pulse_kick = maxf(0.0, _pulse_kick - dt / 0.48)
+	_stand_kick = maxf(0.0, _stand_kick - dt / 0.42)
+	_strike_kick = maxf(0.0, _strike_kick - dt / 0.48)
+	_struck_kick = maxf(0.0, _struck_kick - dt / 0.45)
+
 	if _body != null:
-		_body.rotation.x = g.angle
+		if _art_sprite != null:
+			_pop_t = minf(1.0, _pop_t + dt / 0.28)
+			var base_rx := lerpf(-1.45, 0.0, _ease_out_back(_pop_t)) if _pop_t < 1.0 else 0.0
+			# 锤鬼被推倒时真正向前大幅俯身重砸！接力鬼触发时来一记漂亮的 360° 旋身！
+			var extra_rx := 0.0
+			var extra_ry := 0.0
+			if g.IsTopple():
+				extra_rx = clampf(g.angle * 0.55, 0.0, 0.72) + sin(_strike_kick * PI) * 0.58
+			elif g.IsRelay() and _pulse_kick > 0.0:
+				extra_ry = (1.0 - _pulse_kick) * TAU
+			_body.rotation.x = base_rx + extra_rx
+			_body.rotation.y = extra_ry
+		else:
+			_body.rotation.x = g.angle
 
 	var energy := 0.0
 	var head_energy := 0.0
@@ -591,7 +724,127 @@ func Sync(sim: Sim, now: float) -> void:
 	for gm in _art_glow_mats:
 		(gm as StandardMaterial3D).emission_energy_multiplier = head_energy
 	if _art_sprite != null:
-		_art_sprite.modulate = Color.WHITE if active_ring else Color(0.76, 0.82, 0.88, 1.0)
+		# 2.5D 纸片立绘按相机屏幕左右自动镜像翻转：
+		#   - waver.png 翘脚在右侧、hammer.png 重锤举在右侧 → 当作用目标位于屏幕左侧时自动 flip_h=true 对准！
+		var vp := get_viewport()
+		var cam := vp.get_camera_3d() if vp != null else null
+		var cam_right := Vector2(1.0, 0.0)
+		if cam != null:
+			var cr := cam.global_transform.basis.x
+			var cr2 := Vector2(cr.x, cr.z)
+			if cr2.length_squared() > 0.0001:
+				cam_right = cr2.normalized()
+		if g.IsTopple():
+			var hdot := cam_right.dot(_lean)
+			if absf(hdot) > 0.08:
+				_art_sprite.flip_h = hdot < 0.0
+		elif g.IsTiltLike():
+			var aim_dir := _lean
+			if sim.omni_trigger:
+				for mid in sim.mechanisms:
+					var dm: SimMechanism = sim.mechanisms[mid]
+					if sim.MechanismDrivesGhost(dm, g) and not dm.IsVerticalLift():
+						var toward_m := dm.base - g.base
+						if toward_m.length_squared() > 0.001:
+							aim_dir = toward_m.normalized()
+							break
+			var wdot := cam_right.dot(aim_dir)
+			if absf(wdot) > 0.08:
+				_art_sprite.flip_h = wdot < 0.0
+
+		var flip_sign := -1.0 if _art_sprite.flip_h else 1.0
+		var pulse_wave := 0.5 + 0.5 * sin(now * 9.0 + float(id))
+		var p_arc := sin(_pulse_kick * PI)
+		var p_squash := sin(_pulse_kick * TAU) * _pulse_kick
+		var s_arc := sin(_stand_kick * PI)
+		var k_arc := sin(_strike_kick * PI)
+		var hit_shake := sin(_struck_kick * PI * 4.0) * _struck_kick
+
+		var rot_z := -g.angle * 0.72 * flip_sign
+		var hop_y := 0.0
+		var lunge_z := 0.0
+		var sway_x := 0.0
+		var sx := 1.0
+		var sy := 1.0
+
+		if g.IsRelay():
+			# 接力鬼：触发脉冲时高高飘起 + 360° 旋身 + 弹跳扩放！
+			hop_y = p_arc * 0.36 + (0.06 * pulse_wave if active_ring else 0.0)
+			sx = 1.0 + p_arc * 0.26
+			sy = 1.0 + p_arc * 0.28
+			rot_z = sin(now * 4.5 + float(id)) * 0.05 + hit_shake * 0.18
+		elif g.IsTopple():
+			# 锤鬼：朝目标方向挥锤猛砸 + 前冲重击挤压回弹！
+			rot_z = (-g.angle * 0.55 - k_arc * 0.52) * flip_sign
+			hop_y = k_arc * 0.16 + p_arc * 0.12
+			lunge_z = k_arc * 0.34
+			sx = 1.0 + k_arc * 0.30
+			sy = 1.0 - k_arc * 0.24 + p_arc * 0.16
+		elif g.IsOscillate():
+			# 摆锤鬼：按真实角速度大幅左右荡摆 + 受砸剧烈晃动 + 每次连发脉冲突跳！
+			var swing_a := clampf(-g.angular_velocity * 0.30, -0.68, 0.68)
+			rot_z = swing_a + hit_shake * 0.35
+			sway_x = sin(swing_a) * 0.26
+			hop_y = absf(swing_a) * 0.16 + p_arc * 0.26
+			sx = 1.0 - p_arc * 0.16 + _struck_kick * 0.24
+			sy = 1.0 + p_arc * 0.28 - _struck_kick * 0.16
+		elif g.IsMultiContact():
+			# 锚鬼：单支撑时微微蓄力晃动，双支撑发波时沉重跃起顿地！
+			var one_brace_rock := (sin(now * 10.0) * 0.08) if (not active_ring and g.last_contacts == 1) else 0.0
+			rot_z = -g.angle * 0.65 * flip_sign + one_brace_rock
+			hop_y = p_arc * 0.26 + s_arc * 0.18
+			sx = 1.0 + p_squash * 0.26
+			sy = 1.0 - p_squash * 0.22 + p_arc * 0.14
+		else:
+			# 翘脚鬼：立正时弹性弹起；每次发波清晰蓄力下蹲 → 高高蹦起拉伸发光！
+			rot_z = -g.angle * 0.78 * flip_sign + p_squash * 0.16 + (sin(now * 5.0 + float(id)) * 0.04 if active_ring else 0.0)
+			hop_y = p_arc * 0.34 + s_arc * 0.22 + (0.04 * pulse_wave if active_ring else 0.0)
+			sx = 1.0 - p_arc * 0.18 + s_arc * 0.14
+			sy = 1.0 + p_arc * 0.32 + s_arc * 0.18
+
+		_art_sprite.rotation.z = rot_z
+		_art_sprite.scale = _base_sprite_scale * Vector3(sx, sy, 1.0)
+		_art_sprite.position = _base_sprite_pos + Vector3(sway_x, hop_y, lunge_z)
+		var flash := maxf(_pulse_kick, maxf(_stand_kick * 0.85, maxf(_strike_kick, _struck_kick)))
+		var base_tint := Color(0.98, 0.96, 0.90, 1.0) if active_ring else Color(0.62, 0.66, 0.74, 0.94)
+		var burst_tint := Color(1.38, 1.32, 1.05, 1.0) if (g.IsTopple() or g.IsMultiContact()) else Color(1.18, 1.42, 1.40, 1.0)
+		_art_sprite.modulate = base_tint.lerp(burst_tint, clampf(flash, 0.0, 1.0))
+
+	# 触发瞬间头顶迷你星芒爆发（0.35s 干净利落，绝不遮挡视野）
+	if _spark_node != null:
+		var sp_t := maxf(_pulse_kick, maxf(_strike_kick, _stand_kick * 0.85))
+		_spark_node.visible = sp_t > 0.08
+		if _spark_node.visible:
+			var sc_sp := 0.55 + (1.0 - sp_t) * 1.15
+			_spark_node.scale = Vector3.ONE * sc_sp
+			_spark_node.rotation.y = now * 5.0 + float(id)
+			_spark_node.position.y = 1.16 + (1.0 - sp_t) * 0.28
+			if _spark_mat != null:
+				_spark_mat.albedo_color = Color(_glow_color.r, _glow_color.g, _glow_color.b, clampf(sp_t * 1.15, 0.0, 0.92))
+	# 未触发时显示极简触发条件标牌（触发运转后立刻隐去，保证成型工场干净利落）
+	if _state_label != null:
+		if active_ring:
+			_state_label.visible = false
+		elif g.IsMultiContact():
+			_state_label.visible = true
+			_state_label.text = ("需双机关 %d/%d" if sim.omni_trigger else "双撑 %d/%d") % [g.last_contacts, g.contacts_required]
+			_state_label.modulate = Color(1.0, 0.84, 0.44, 0.95)
+		elif g.IsRelay():
+			_state_label.visible = true
+			_state_label.text = "免机关·待接力"
+			_state_label.modulate = Color(0.78, 0.68, 1.0, 0.88)
+		elif g.IsTopple():
+			_state_label.visible = true
+			_state_label.text = "机关推即砸前" if sim.omni_trigger else "背后推倒砸前"
+			_state_label.modulate = Color(1.0, 0.78, 0.42, 0.92)
+		elif g.IsOscillate():
+			_state_label.visible = true
+			_state_label.text = "需锤鬼砸动"
+			_state_label.modulate = Color(0.92, 0.70, 1.0, 0.92)
+		else:
+			_state_label.visible = true
+			_state_label.text = "机关对准即响" if sim.omni_trigger else "待顶绿脚"
+			_state_label.modulate = Color(0.54, 0.95, 0.86, 0.86)
 	if _art_anim != null:
 		if active_ring and not _was_standing:
 			ArtRegistry.PlayAnim(_art_anim, "stand")
@@ -601,8 +854,10 @@ func Sync(sim: Sim, now: float) -> void:
 			ArtRegistry.PlayAnim(_art_anim, "stand" if active_ring else "idle")
 	_was_standing = active_ring
 
-	# 受力脚指示：空闲时微亮翡翠色标明「顶这只脚」，被机关顶住时明亮发光
-	if _foot_mat != null:
+	# 受力脚指示：omni_trigger 模式下无需找单侧绿脚，隐藏避免误导
+	if _foot != null:
+		_foot.visible = not sim.omni_trigger
+	if _foot_mat != null and not sim.omni_trigger:
 		_foot_mat.emission = Palette.ACCENT
 		_foot_mat.emission_energy_multiplier = 1.15 if g.last_contacts > 0 else 0.28
 
@@ -639,5 +894,5 @@ func Sync(sim: Sim, now: float) -> void:
 	_ring.visible = active_ring
 	if active_ring:
 		var breath := 0.5 + 0.5 * sin(g.phase if g.standing else now * 7.0)
-		_ring.scale = Vector3.ONE * (1.0 + 0.10 * breath)
-		_ring_mat.albedo_color.a = 0.22 + 0.34 * breath
+		_ring.scale = Vector3.ONE * (0.96 + 0.06 * breath)
+		_ring_mat.albedo_color.a = 0.09 + 0.11 * breath

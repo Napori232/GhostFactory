@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "upgrades": [
+    { "id": "expand_land",   "name": "扩建厂区", "icon": "land",    "desc": "平面工场外扩 1 圈（打造城市大厂）",       "base_cost": 35, "cost_mult": 1.65, "max_level": 11 },
+    { "id": "expand_layers", "name": "加盖楼层", "icon": "layer",   "desc": "建筑限高 +1 层（高层射程与振幅递增）",    "base_cost": 55, "cost_mult": 1.75, "max_level": 10 },
+    { "id": "belt_speed",    "name": "轨道超频", "icon": "belt",    "desc": "传送带与升降梯速度 +25%/级",              "base_cost": 25, "cost_mult": 1.55, "max_level": 12 },
+    { "id": "arm_speed",     "name": "臂爪提速", "icon": "arm",     "desc": "装卸臂提速 +25%/级（2级起零耗能换晶）",    "base_cost": 30, "cost_mult": 1.60, "max_level": 10 },
+    { "id": "crystal_cap",   "name": "鬼晶增容", "icon": "crystal", "desc": "鬼晶容量 +3、脉冲充能 +1.0/级",           "base_cost": 28, "cost_mult": 1.55, "max_level": 12 },
+    { "id": "tempo",         "name": "节拍超频", "icon": "tempo",   "desc": "机关与鬼的节奏加快 +15%/级",              "base_cost": 40, "cost_mult": 1.65, "max_level": 10 },
+    { "id": "wave_power",    "name": "波幅扩张", "icon": "wave",    "desc": "脉冲振幅 +18%、射程 +10%/级",             "base_cost": 45, "cost_mult": 1.65, "max_level": 12 }
+  ]
+}

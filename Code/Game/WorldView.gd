@@ -7,10 +7,17 @@ const GROUND_SHADER := """
 shader_type spatial;
 render_mode unshaded, cull_disabled;
 
-uniform vec3 base_color : source_color = vec3(0.031, 0.047, 0.068);
-uniform vec3 line_color : source_color = vec3(0.11, 0.18, 0.23);
+uniform sampler2D floor_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform float has_floor_tex = 0.0;
+uniform vec3 base_color : source_color = vec3(0.088, 0.078, 0.104);
+uniform vec3 stone_dark : source_color = vec3(0.044, 0.038, 0.058);
+uniform vec3 ember_color : source_color = vec3(0.72, 0.14, 0.18);
+uniform vec3 ember_hot : source_color = vec3(1.00, 0.30, 0.22);
+uniform vec3 brass_color : source_color = vec3(0.84, 0.65, 0.33);
+uniform vec3 ivory_color : source_color = vec3(0.95, 0.90, 0.78);
 uniform float cell_size = 1.0;
 uniform vec2 field_size = vec2(13.0, 13.0);
+uniform vec4 build_bounds = vec4(-2.5, -2.5, 2.5, 2.5);
 
 varying vec3 wp;
 
@@ -19,18 +26,140 @@ void vertex() {
 }
 
 void fragment() {
-	vec2 g = abs(fract(wp.xz / cell_size + 0.5) - 0.5);
-	float line = smoothstep(0.455, 0.5, max(g.x, g.y));
+	// 与 SimGrid.CellToWorld 严格 1:1 对齐：每 1.0 UV 重复 = 4×4 格手绘石板
+	vec2 cell_coord = wp.xz / cell_size + field_size * 0.5;
+	vec2 tile_uv = cell_coord / 4.0;
+	vec2 tile_id = floor(cell_coord);
+	vec2 g = abs(fract(cell_coord) - 0.5);
+	float edge_d = max(g.x, g.y);
+
 	vec2 half_size = field_size * 0.5;
 	vec2 q = abs(wp.xz) / half_size;
-	float inside = step(q.x, 1.0) * step(q.y, 1.0);
+	float inside_field = step(q.x, 1.0) * step(q.y, 1.0);
 	float border_dist = max(q.x, q.y);
-	float outer_frame = smoothstep(0.985, 1.0, border_dist) * step(border_dist, 1.025);
-	float edge = 1.0 - smoothstep(0.55, 1.0, border_dist);
-	vec3 col = mix(base_color * 0.32, base_color, inside);
-	col = mix(col, line_color, line * inside * 0.78);
-	col = mix(col, vec3(0.16, 0.30, 0.36), outer_frame * 0.65);
-	col *= mix(0.42, 1.0, clamp(edge, 0.0, 1.0));
+
+	// build_bounds 可建区域有符号距离（世界空间：负=场内，正=外圈未扩城域）
+	vec2 b_min = build_bounds.xy;
+	vec2 b_max = build_bounds.zw;
+	vec2 d_lo = b_min - wp.xz;
+	vec2 d_hi = wp.xz - b_max;
+	float sd_build = max(max(d_lo.x, d_hi.x), max(d_lo.y, d_hi.y));
+	float in_build = 1.0 - smoothstep(-0.02, 0.03, sd_build);
+
+	vec2 b_center = (b_min + b_max) * 0.5;
+	vec2 b_half = max(vec2(1.0), (b_max - b_min) * 0.5);
+	float spot_r = length((wp.xz - b_center) / (b_half * 1.48));
+	float spot = 1.0 - smoothstep(0.18, 1.12, spot_r);
+	float stage_falloff = 1.0 - smoothstep(0.76, 1.62, border_dist);
+
+	// 呼吸熔缝节律
+	float h = fract(sin(dot(tile_id, vec2(127.1, 311.7))) * 43758.5453);
+	float pulse = 0.72 + 0.28 * sin(TIME * 1.5 + tile_id.x * 0.65 + tile_id.y * 0.92 + h * 2.2);
+
+	vec3 col;
+	if (has_floor_tex > 0.5) {
+		vec3 tex_col = texture(floor_tex, tile_uv).rgb;
+		// 稍微压暗石板对比度，保证棋子、鬼晶与热力图在高反差剧场地板上一眼跳出
+		float luma = dot(tex_col, vec3(0.299, 0.587, 0.114));
+		vec3 inked = mix(vec3(luma), tex_col, 1.12);
+		// 从贴图自身提取赤红余烬裂缝像素并赋予缓慢呼吸感
+		float red_dom = tex_col.r - max(tex_col.g * 0.96, tex_col.b);
+		float ember_mask = smoothstep(0.10, 0.30, red_dom) * smoothstep(0.16, 0.48, tex_col.r);
+		col = inked * 0.78;
+		col += mix(ember_color, ember_hot, ember_mask) * ember_mask * pulse * 0.42;
+	} else {
+		// 无贴图 / 无头模式兜底：手绘风暗铁石板 + 黄铜角钉 + 暗红余烬缝
+		float groove = smoothstep(0.425, 0.485, edge_d);
+		float seam_core = smoothstep(0.474, 0.5, edge_d);
+		float bevel = 1.0 - smoothstep(0.36, 0.44, edge_d);
+		float vein = smoothstep(0.32, 0.92, 0.5 + 0.5 * sin(tile_id.x * 0.55 + tile_id.y * 0.42 + h * 1.4));
+		vec3 plate = mix(stone_dark, base_color, 0.42 + h * 0.58) * mix(0.76, 1.10, bevel);
+		plate = mix(plate, vec3(0.018, 0.016, 0.025), groove * 0.76);
+		float corner_rivet = step(0.37, min(g.x, g.y)) * (1.0 - smoothstep(0.42, 0.44, max(g.x, g.y)));
+		plate = mix(plate, brass_color * 0.55, corner_rivet * 0.55);
+		col = plate;
+		col += mix(ember_color, ember_hot, vein) * seam_core * (0.20 + 0.40 * vein) * pulse * 0.55;
+	}
+
+	// 参考图风格：中央工场岛被温暖炉灯与青晶辉光照亮，外圈深靛蓝岩窟地板柔和退隐，绝不铺满刺眼花纹壁纸
+	vec3 warm_stage = mix(vec3(0.78, 0.70, 0.64), vec3(1.12, 0.98, 0.84), spot);
+	float dist_from_build = max(0.0, sd_build);
+	float near_glow = exp(-dist_from_build * 0.38);
+	vec3 outer_cavern = mix(vec3(0.14, 0.16, 0.24), vec3(0.34, 0.30, 0.44), near_glow);
+	vec3 mood_tint = mix(outer_cavern, warm_stage, in_build);
+	col *= mood_tint;
+
+	// 外圈柔和径向暗角渐隐入靛蓝地窟雾（而非死黑空洞）
+	float radial_vig = 1.0 - smoothstep(1.8, 16.5, dist_from_build);
+	vec3 cavern_mist = vec3(0.022, 0.026, 0.046);
+	col = mix(cavern_mist, col, mix(0.34 + 0.66 * radial_vig, 1.0, in_build));
+
+	// build_bounds 沉稳锻铁包边 + 细腻暗金细边（去掉刺眼白胶带边框！）
+	float dark_bevel = smoothstep(-0.08, -0.01, sd_build) * (1.0 - smoothstep(0.01, 0.06, sd_build));
+	float brass_trim = smoothstep(0.018, 0.036, sd_build) * (1.0 - smoothstep(0.072, 0.105, sd_build));
+	col = mix(col, vec3(0.02, 0.018, 0.034), dark_bevel * 0.72);
+	col = mix(col, brass_color * 0.72, brass_trim * 0.82);
+
+	// 场外无缝渐入深邃幽蓝溶洞（与远景穹壁底色 100% 统一）
+	if (inside_field < 0.5) {
+		float dist_out = max(0.0, max(abs(wp.x) - half_size.x, abs(wp.z) - half_size.y));
+		col = mix(cavern_mist, col * 0.60, smoothstep(18.0, 0.0, dist_out));
+	}
+
+	// 27×27 整张城池外缘：沉稳古铜细线
+	float field_ink = smoothstep(0.988, 0.997, border_dist) * (1.0 - smoothstep(0.997, 1.007, border_dist));
+	float field_brass = smoothstep(0.998, 1.007, border_dist) * (1.0 - smoothstep(1.016, 1.024, border_dist));
+	col = mix(col, vec3(0.010, 0.009, 0.018), field_ink * 0.85);
+	col = mix(col, brass_color * 0.42, field_brass * 0.65);
+
+	ALBEDO = col;
+}
+"""
+
+const PANORAMA_SHADER := """
+shader_type spatial;
+render_mode unshaded, cull_front, fog_disabled;
+
+uniform sampler2D pano_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform float has_pano_tex = 0.0;
+
+void fragment() {
+	// 沉稳、低对比、极耐看的深邃蒸汽地下地窟远景（贴合参考图深岩拱廊氛围，零刺眼条纹！）
+	float u = UV.x;
+	float h = clamp(1.0 - UV.y, 0.0, 1.0);
+
+	// 柔和平滑的幽蓝地窟溶洞渐变（与参考图深岩拱廊氛围统一，拒绝纯黑空洞）
+	vec3 c_low = vec3(0.022, 0.026, 0.046);
+	vec3 c_mid = vec3(0.030, 0.036, 0.064);
+	vec3 c_top = vec3(0.014, 0.017, 0.032);
+	vec3 col = mix(c_low, c_mid, smoothstep(0.0, 0.42, h));
+	col = mix(col, c_top, smoothstep(0.42, 0.92, h));
+
+	// 若提供外部手绘全景图，柔和融于靛蓝地窟深处呈现隐约拱廊层次
+	if (has_pano_tex > 0.5) {
+		float mu = abs(fract(u * 2.0) * 2.0 - 1.0);
+		vec3 ptex = texture(pano_tex, vec2(mu, clamp(1.0 - h * 1.15, 0.0, 1.0))).rgb;
+		float pmask = smoothstep(0.04, 0.22, h) * (1.0 - smoothstep(0.48, 0.78, h));
+		col = mix(col, ptex * 0.22 + c_low * 0.62, pmask * 0.50);
+	}
+
+	// 柔和哥特石窟拱柱暗影、悬链弧影与幽青/暖琥珀壁灯微光
+	float bay_u = fract(u * 12.0) - 0.5;
+	float pillar = smoothstep(0.32, 0.46, abs(bay_u)) * smoothstep(0.02, 0.14, h) * (1.0 - smoothstep(0.46, 0.72, h));
+	col = mix(col, vec3(0.012, 0.014, 0.026), pillar * 0.55);
+	float arch_rim = smoothstep(0.03, 0.0, abs(h - (0.34 - bay_u * bay_u * 0.36))) * (1.0 - pillar);
+	col += vec3(0.032, 0.042, 0.072) * arch_rim * 0.65;
+	float chain_y = 0.26 + bay_u * bay_u * 0.44;
+	float chain = smoothstep(0.010, 0.0, abs(h - chain_y)) * (1.0 - smoothstep(0.36, 0.44, abs(bay_u)));
+	col = mix(col, vec3(0.010, 0.012, 0.022), chain * 0.65);
+	float cyan_sconce = exp(-length(vec2(bay_u * 2.8, (h - 0.18) * 5.2)) * 8.0);
+	col += vec3(0.06, 0.16, 0.20) * cyan_sconce * (0.88 + 0.12 * sin(TIME * 1.7 + u * 20.0));
+	float warm_sconce = exp(-length(vec2((abs(bay_u) - 0.40) * 4.5, (h - 0.13) * 5.8)) * 8.5);
+	col += vec3(0.14, 0.08, 0.03) * warm_sconce * (0.88 + 0.12 * sin(TIME * 2.1 + u * 28.0));
+
+	// 底部与地面完全融合、顶部与天空背景无缝融合
+	col = mix(c_low, col, smoothstep(0.0, 0.10, h));
+	col = mix(col, c_top, smoothstep(0.76, 0.98, h));
 	ALBEDO = col;
 }
 """
@@ -42,7 +171,8 @@ render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabl
 uniform vec3 line_color : source_color = vec3(0.32, 0.86, 0.78);
 uniform float cell_size = 1.0;
 uniform vec2 field_size = vec2(13.0, 13.0);
-uniform float opacity = 0.28;
+uniform vec4 build_bounds = vec4(-2.5, -2.5, 2.5, 2.5);
+uniform float opacity = 0.22;
 
 varying vec3 wp;
 
@@ -53,11 +183,14 @@ void vertex() {
 void fragment() {
 	vec2 g = abs(fract(wp.xz / cell_size + 0.5) - 0.5);
 	float line = smoothstep(0.468, 0.5, max(g.x, g.y));
-	vec2 half_size = field_size * 0.5;
-	vec2 q = abs(wp.xz) / half_size;
-	float inside = step(q.x, 1.0) * step(q.y, 1.0);
-	float border = smoothstep(0.975, 1.0, max(q.x, q.y)) * inside;
-	float alpha = (line * 0.55 + border * 0.95) * inside * opacity;
+	vec2 b_min = build_bounds.xy;
+	vec2 b_max = build_bounds.zw;
+	vec2 d_lo = b_min - wp.xz;
+	vec2 d_hi = wp.xz - b_max;
+	float sd_build = max(max(d_lo.x, d_hi.x), max(d_lo.y, d_hi.y));
+	float inside = 1.0 - smoothstep(-0.02, 0.04, sd_build);
+	float border = smoothstep(-0.14, -0.02, sd_build) * inside;
+	float alpha = (line * 0.45 + border * 0.90) * inside * opacity;
 	ALBEDO = line_color;
 	ALPHA = alpha;
 }
@@ -76,8 +209,11 @@ var _deck_nodes: Dictionary = {}
 var _enemy_nodes: Dictionary = {}
 var _rings: Array = []
 var _heat: HeatmapView
+var _ground_mat: ShaderMaterial
 var _bounds_nodes: Array = []
+var _stage_nodes: Array = []
 var _outlaw_nodes: Array = []
+var _float_texts: Array = []  # Array[Dictionary{node, vel, life, dur, base_color}]
 var _select_marker: MeshInstance3D
 var _select_t: float = 0.0
 var _selected_cell: Vector2i = Vector2i(-999, -999)
@@ -205,8 +341,30 @@ func Bind(sim_ref: Sim, cam: Camera3D) -> void:
 	sim.events.CrystalInserted.connect(_on_crystal_moved)
 	sim.events.CrystalEjected.connect(_on_crystal_moved)
 	sim.events.SwapperWorked.connect(_on_swapper_worked)
+	_connect_optional(sim.events, "EnemyBountyEarned", _on_bounty_earned)
+	_connect_optional(sim.events, "LayersExpanded", _on_layers_expanded)
+	_connect_optional(sim.events, "UpgradePurchased", _on_upgrade_purchased)
 
 	_rebuild_all()
+
+
+func _connect_optional(emitter: Object, sig_name: String, cb: Callable) -> void:
+	if emitter == null or not emitter.has_signal(sig_name):
+		return
+	var target_args := cb.get_argument_count()
+	var sig_args := -1
+	for s in emitter.get_signal_list():
+		if String(s.get("name", "")) == sig_name:
+			sig_args = (s.get("args", []) as Array).size()
+			break
+	if sig_args < 0:
+		return
+	if target_args == 0 and sig_args > 0:
+		emitter.connect(sig_name, cb.unbind(sig_args))
+	elif target_args == sig_args:
+		emitter.connect(sig_name, cb)
+	elif target_args < sig_args:
+		emitter.connect(sig_name, cb.unbind(sig_args - target_args))
 
 
 ## 切换当前施工层与层切透视模式（slice_mode=true 时隐藏高于 active_layer 的所有实体与机架）。
@@ -217,9 +375,23 @@ func SetActiveLayer(layer: int, slice_mode: bool = false) -> void:
 		_layer_grid.visible = _active_layer > 0
 		_layer_grid.position.y = sim.grid.LayerY(_active_layer) + 0.015
 		if _layer_grid_mat != null:
-			var col := Color(0.32, 0.86, 0.78) if _active_layer == 1 else Color(0.98, 0.78, 0.36)
-			_layer_grid_mat.set_shader_parameter("line_color", col)
+			_layer_grid_mat.set_shader_parameter("line_color", _layer_grid_color(_active_layer))
 	_apply_layer_slice()
+
+
+func _layer_grid_color(layer: int) -> Color:
+	match layer:
+		1:
+			return Color(0.31, 0.941, 0.847)   # 幽青 teal
+		2:
+			return Color(1.0, 0.82, 0.40)      # 耀金 gold
+		3:
+			return Color(0.76, 0.56, 1.0)      # 紫晶 violet
+		4:
+			return Color(1.0, 0.50, 0.42)      # 珊瑚 coral
+		_:
+			var phase := fmod(float(layer - 5) * 0.35, 1.0)
+			return Color(0.38, 0.96, 0.90).lerp(Color(1.0, 0.90, 0.52), 0.5 + 0.5 * sin(phase * TAU))
 
 
 func _apply_layer_slice() -> void:
@@ -299,6 +471,7 @@ func Sync(dt: float) -> void:
 	_update_spawn_markers()
 	_update_arcs(dt)
 	_update_pillars(dt)
+	_update_float_texts(dt)
 	_update_chew_lines()
 	_update_motes()
 	_update_mystery_beacons()
@@ -549,7 +722,7 @@ func _sync_selection_range() -> void:
 func _build_ground() -> void:
 	var ground := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(64, 64)
+	plane.size = Vector2(180, 180)
 	ground.mesh = plane
 	var shader := Shader.new()
 	shader.code = GROUND_SHADER
@@ -557,9 +730,39 @@ func _build_ground() -> void:
 	mat.shader = shader
 	mat.set_shader_parameter("cell_size", sim.grid.cell_size)
 	mat.set_shader_parameter("field_size", Vector2(float(sim.grid.width), float(sim.grid.height)))
+	mat.set_shader_parameter("build_bounds", _build_bounds_vec4())
+	var floor_tex := _load_texture_safe("res://Assets/Art/textures/dangan_floor.jpg")
+	if floor_tex != null:
+		mat.set_shader_parameter("floor_tex", floor_tex)
+		mat.set_shader_parameter("has_floor_tex", 1.0)
+	else:
+		mat.set_shader_parameter("has_floor_tex", 0.0)
 	ground.material_override = mat
+	_ground_mat = mat
 	ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(ground)
+
+
+func _build_bounds_vec4() -> Vector4:
+	var r := sim.grid.build_rect
+	var min_w := sim.grid.CellToWorld(r.position) - Vector2(0.5, 0.5) * sim.grid.cell_size
+	var max_w := sim.grid.CellToWorld(r.position + r.size - Vector2i.ONE) + Vector2(0.5, 0.5) * sim.grid.cell_size
+	return Vector4(min_w.x, min_w.y, max_w.x, max_w.y)
+
+
+func _load_texture_safe(res_path: String) -> Texture2D:
+	if ResourceLoader.exists(res_path):
+		var res := ResourceLoader.load(res_path)
+		if res is Texture2D:
+			return res as Texture2D
+	var abs_path := ProjectSettings.globalize_path(res_path)
+	if FileAccess.file_exists(abs_path):
+		var img := Image.load_from_file(abs_path)
+		if img != null and not img.is_empty():
+			if not img.is_compressed():
+				img.generate_mipmaps()
+			return ImageTexture.create_from_image(img)
+	return null
 
 
 ## 上层（L1/L2）施工时的漂浮全息蓝图格网，清晰标示当前施工高度且不遮挡地面热力图。
@@ -574,111 +777,282 @@ func _build_layer_grid() -> void:
 	_layer_grid_mat.shader = shader
 	_layer_grid_mat.set_shader_parameter("cell_size", sim.grid.cell_size)
 	_layer_grid_mat.set_shader_parameter("field_size", Vector2(float(sim.grid.width), float(sim.grid.height)))
-	_layer_grid_mat.set_shader_parameter("opacity", 0.30)
+	_layer_grid_mat.set_shader_parameter("build_bounds", _build_bounds_vec4())
+	_layer_grid_mat.set_shader_parameter("opacity", 0.085)
 	_layer_grid.material_override = _layer_grid_mat
 	_layer_grid.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_layer_grid.visible = false
 	add_child(_layer_grid)
 
 
-## 工场外围的阴间建筑剪影与微光灯柱（纯氛围，完全在场地之外，不遮挡机关）。
+## 沉稳舒适的蒸汽哥特地下工场地窟环境：无缝石板外廊 + 铆接锻铁护栏围堰 + 暖烛低灯柱 + 柔雾远景穹壁（零刺眼条纹、零塑料感）。
 func _build_atmosphere() -> void:
-	var half_x := float(sim.grid.width) * 0.5 * sim.grid.cell_size + 2.2
-	var half_z := float(sim.grid.height) * 0.5 * sim.grid.cell_size + 2.2
-	var pillar_mat := Palette.Solid(Color(0.055, 0.085, 0.115), 0.35, 0.72)
-	var cap_mat := Palette.Solid(Color(0.09, 0.14, 0.19), 0.5, 0.5)
-	var lamp_mat := Palette.Glow(Color(0.28, 0.80, 0.76), 1.45)
+	for n in _stage_nodes:
+		if is_instance_valid(n):
+			n.queue_free()
+	_stage_nodes.clear()
 
-	for sx in [-1.0, 1.0]:
-		for sz in [-1.0, 1.0]:
-			var px: float = float(sx) * half_x
-			var pz: float = float(sz) * half_z
-			var pylon := Node3D.new()
-			pylon.position = Vector3(px, 0.0, pz)
-			pylon.rotation.y = atan2(-px, -pz)
-			add_child(pylon)
+	var field_half_x := float(sim.grid.width) * 0.5 * sim.grid.cell_size
+	var field_half_z := float(sim.grid.height) * 0.5 * sim.grid.cell_size
 
-			var pylon_art := ArtRegistry.InstantiateVisual("environment", "pylon", 3.1)
-			if bool(pylon_art.get("ok", false)):
-				pylon.add_child(pylon_art["root"] as Node3D)
-				var lamp_orb := MeshInstance3D.new()
-				var lom := SphereMesh.new()
-				lom.radius = 0.16
-				lom.height = 0.32
-				lom.radial_segments = 10
-				lom.rings = 5
-				lamp_orb.mesh = lom
-				lamp_orb.position = Vector3(0.0, 2.38, 0.56)
-				lamp_orb.material_override = lamp_mat
-				lamp_orb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				pylon.add_child(lamp_orb)
-				continue
+	# 1. 远景柔和地下地窟穹壁（半径 54m，与地面深炭石板无缝衔接，零条纹、零压迫）
+	var pano_r := maxf(50.0, maxf(field_half_x, field_half_z) + 34.0)
+	var pano_h := 56.0
+	var pano := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = pano_r
+	cyl.bottom_radius = pano_r
+	cyl.height = pano_h
+	cyl.radial_segments = 48
+	cyl.rings = 1
+	cyl.cap_top = false
+	cyl.cap_bottom = false
+	pano.mesh = cyl
+	pano.position = Vector3(0.0, pano_h * 0.5 - 4.0, 0.0)
+	pano.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var pshader := Shader.new()
+	pshader.code = PANORAMA_SHADER
+	var pmat := ShaderMaterial.new()
+	pmat.shader = pshader
+	var pano_tex := _load_texture_safe("res://Assets/Art/ui/backdrop/title_bg.jpg")
+	if pano_tex != null:
+		pmat.set_shader_parameter("pano_tex", pano_tex)
+		pmat.set_shader_parameter("has_pano_tex", 1.0)
+	else:
+		pmat.set_shader_parameter("has_pano_tex", 0.0)
+	pano.material_override = pmat
+	add_child(pano)
+	_stage_nodes.append(pano)
 
-			var shaft := MeshInstance3D.new()
-			var sm := BoxMesh.new()
-			sm.size = Vector3(0.55, 2.8, 0.55)
-			shaft.mesh = sm
-			shaft.position = Vector3(0, 1.4, 0)
-			shaft.material_override = pillar_mat
-			shaft.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			pylon.add_child(shaft)
+	var mats := {
+		"stone": Palette.Solid(Color(0.11, 0.10, 0.145), 0.12, 0.88),
+		"iron": Palette.Solid(Color(0.085, 0.08, 0.11), 0.65, 0.42),
+		"brass": Palette.Solid(Color(0.72, 0.55, 0.28), 0.80, 0.34),
+		"amber_glow": Palette.Glow(Color(0.98, 0.68, 0.28), 0.95),
+		"cyan_glow": Palette.Glow(Color(0.28, 0.82, 0.80), 0.90),
+	}
 
-			var cap := MeshInstance3D.new()
-			var cm := BoxMesh.new()
-			cm.size = Vector3(0.80, 0.22, 0.80)
-			cap.mesh = cm
-			cap.position = Vector3(0, 2.9, 0)
-			cap.material_override = cap_mat
-			cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			pylon.add_child(cap)
+	# 2. 贴合 27×27 城池外缘的铆接锻铁黄铜低矮围堰（与参考图工场外缘风格一致，稳重接地气）
+	var curb_x := field_half_x + 0.35
+	var curb_z := field_half_z + 0.35
+	var iron_m: Material = mats["iron"] as Material
+	var brass_m: Material = mats["brass"] as Material
+	for side_z in [-1.0, 1.0]:
+		var wall := MeshInstance3D.new()
+		var wm := BoxMesh.new()
+		wm.size = Vector3(curb_x * 2.0 + 0.5, 0.34, 0.38)
+		wall.mesh = wm
+		wall.position = Vector3(0.0, 0.17, float(side_z) * curb_z)
+		wall.material_override = iron_m
+		add_child(wall)
+		_stage_nodes.append(wall)
+		var trim := MeshInstance3D.new()
+		var tm := BoxMesh.new()
+		tm.size = Vector3(curb_x * 2.0 + 0.52, 0.07, 0.42)
+		trim.mesh = tm
+		trim.position = Vector3(0.0, 0.36, float(side_z) * curb_z)
+		trim.material_override = brass_m
+		add_child(trim)
+		_stage_nodes.append(trim)
+	for side_x in [-1.0, 1.0]:
+		var wall := MeshInstance3D.new()
+		var wm := BoxMesh.new()
+		wm.size = Vector3(0.38, 0.34, curb_z * 2.0 + 0.5)
+		wall.mesh = wm
+		wall.position = Vector3(float(side_x) * curb_x, 0.17, 0.0)
+		wall.material_override = iron_m
+		add_child(wall)
+		_stage_nodes.append(wall)
+		var trim := MeshInstance3D.new()
+		var tm := BoxMesh.new()
+		tm.size = Vector3(0.42, 0.07, curb_z * 2.0 + 0.52)
+		trim.mesh = tm
+		trim.position = Vector3(float(side_x) * curb_x, 0.36, 0.0)
+		trim.material_override = brass_m
+		add_child(trim)
+		_stage_nodes.append(trim)
 
-			var lamp := MeshInstance3D.new()
-			var lm := SphereMesh.new()
-			lm.radius = 0.18
-			lm.height = 0.36
-			lm.radial_segments = 10
-			lm.rings = 5
-			lamp.mesh = lm
-			lamp.position = Vector3(0, 3.35, 0)
-			lamp.material_override = lamp_mat
-			lamp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			pylon.add_child(lamp)
+	# 3. 四角与四边中点的低矮锻铁暖灯角墩（高度 1.45m，点亮边角却完全不刺眼、不抢戏）
+	var post_pts := [
+		Vector3(-curb_x, 0.0, -curb_z), Vector3(curb_x, 0.0, -curb_z),
+		Vector3(-curb_x, 0.0, curb_z), Vector3(curb_x, 0.0, curb_z),
+		Vector3(0.0, 0.0, -curb_z), Vector3(0.0, 0.0, curb_z),
+		Vector3(-curb_x, 0.0, 0.0), Vector3(curb_x, 0.0, 0.0),
+	]
+	for idx in post_pts.size():
+		var bp := _build_gothic_brazier_pillar(post_pts[idx], mats, idx < 4)
+		add_child(bp)
+		_stage_nodes.append(bp)
 
-	# 漂浮的工场微光浮尘（16 颗轻量节点，低能耗营造空间深度）
-	_motes.clear()
-	var mote_mesh := SphereMesh.new()
-	mote_mesh.radius = 0.045
-	mote_mesh.height = 0.09
-	mote_mesh.radial_segments = 6
-	mote_mesh.rings = 3
-	var mote_mat := Palette.Additive(Color(0.45, 0.88, 0.84), 0.32)
+	# 3.5 外围溶洞哥特石柱与幽青壁灯（贴合参考图外围拱柱与挂灯层次，位于棋盘之外绝不遮挡视野）
+	var outer_d_x := curb_x + 3.6
+	var outer_d_z := curb_z + 3.6
+	var col_pts := [
+		Vector3(-outer_d_x, 0.0, -outer_d_z * 0.52), Vector3(-outer_d_x, 0.0, outer_d_z * 0.52),
+		Vector3(outer_d_x, 0.0, -outer_d_z * 0.52), Vector3(outer_d_x, 0.0, outer_d_z * 0.52),
+		Vector3(-outer_d_x * 0.52, 0.0, -outer_d_z), Vector3(outer_d_x * 0.52, 0.0, -outer_d_z),
+		Vector3(-outer_d_x * 0.52, 0.0, outer_d_z), Vector3(outer_d_x * 0.52, 0.0, outer_d_z),
+	]
+	for cp: Vector3 in col_pts:
+		var buttress := Node3D.new()
+		buttress.position = cp
+		var shaft := MeshInstance3D.new()
+		var sm := BoxMesh.new()
+		sm.size = Vector3(1.15, 7.6, 1.15)
+		shaft.mesh = sm
+		shaft.position.y = 3.8
+		shaft.material_override = mats["stone"] as Material
+		buttress.add_child(shaft)
+
+		var band := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(1.30, 0.18, 1.30)
+		band.mesh = bm
+		band.position.y = 2.6
+		band.material_override = brass_m
+		buttress.add_child(band)
+
+		var sconce := MeshInstance3D.new()
+		var lm := SphereMesh.new()
+		lm.radius = 0.22
+		lm.height = 0.44
+		sconce.mesh = lm
+		var inward := (-cp).normalized()
+		sconce.position = Vector3(inward.x * 0.72, 2.95, inward.z * 0.72)
+		sconce.material_override = mats["cyan_glow"] as Material
+		sconce.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		buttress.add_child(sconce)
+		add_child(buttress)
+		_stage_nodes.append(buttress)
+
+	# 4. 漂浮的柔和金色/幽青工场星尘
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 42071
-	for i in 16:
+	_motes.clear()
+	var star_mesh := _make_star_spark_mesh(0.095, 0.028)
+	var mote_gold := Palette.Additive(Color(1.0, 0.86, 0.52), 0.56)
+	var mote_cyan := Palette.Additive(Color(0.36, 0.92, 0.86), 0.48)
+	var mote_span_x := field_half_x + 2.0
+	var mote_span_z := field_half_z + 2.0
+	for i in 28:
 		var m := MeshInstance3D.new()
-		m.mesh = mote_mesh
-		m.material_override = mote_mat
+		m.mesh = star_mesh
+		m.material_override = mote_gold if (i % 3 != 0) else mote_cyan
 		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var bx := rng.randf_range(-half_x, half_x)
-		var by := rng.randf_range(0.6, 3.4)
-		var bz := rng.randf_range(-half_z, half_z)
-		m.position = Vector3(bx, by, bz)
+		var mx := rng.randf_range(-mote_span_x, mote_span_x)
+		var my := rng.randf_range(0.45, 5.8)
+		var mz := rng.randf_range(-mote_span_z, mote_span_z)
+		var sc := rng.randf_range(0.65, 1.25)
+		m.position = Vector3(mx, my, mz)
+		m.scale = Vector3.ONE * sc
+		m.rotation = Vector3(rng.randf_range(-0.35, 0.35), rng.randf_range(0.0, TAU), rng.randf_range(-0.35, 0.35))
 		add_child(m)
 		_motes.append({
 			"node": m,
-			"base": Vector3(bx, by, bz),
+			"base": Vector3(mx, my, mz),
 			"phase": rng.randf_range(0.0, TAU),
-			"speed": rng.randf_range(0.4, 1.0),
+			"speed": rng.randf_range(0.32, 0.84),
+			"rise": rng.randf_range(0.16, 0.36),
+			"rot_speed": rng.randf_range(0.5, 1.5) * (1.0 if i % 2 == 0 else -1.0),
+			"base_scale": sc,
+			"min_y": 0.35,
+			"max_y": 6.4,
 		})
+
+
+func _build_gothic_brazier_pillar(pos: Vector3, mats: Dictionary, is_corner: bool) -> Node3D:
+	var root := Node3D.new()
+	root.position = pos
+	var stone: Material = mats["stone"] as Material
+	var iron: Material = mats["iron"] as Material
+	var brass: Material = mats["brass"] as Material
+	var lamp_mat: Material = (mats["amber_glow"] if is_corner else mats["cyan_glow"]) as Material
+
+	var plinth := MeshInstance3D.new()
+	var pm := BoxMesh.new()
+	pm.size = Vector3(0.76, 0.56, 0.76)
+	plinth.mesh = pm
+	plinth.position = Vector3(0.0, 0.28, 0.0)
+	plinth.material_override = stone
+	root.add_child(plinth)
+
+	var post := MeshInstance3D.new()
+	var sm := BoxMesh.new()
+	sm.size = Vector3(0.42, 0.62, 0.42)
+	post.mesh = sm
+	post.position = Vector3(0.0, 0.86, 0.0)
+	post.material_override = iron
+	root.add_child(post)
+
+	var lamp := MeshInstance3D.new()
+	var lm := BoxMesh.new()
+	lm.size = Vector3(0.28, 0.30, 0.28)
+	lamp.mesh = lm
+	lamp.position = Vector3(0.0, 1.32, 0.0)
+	lamp.material_override = lamp_mat
+	lamp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(lamp)
+
+	var cap := MeshInstance3D.new()
+	var cm := BoxMesh.new()
+	cm.size = Vector3(0.46, 0.09, 0.46)
+	cap.mesh = cm
+	cap.position = Vector3(0.0, 1.52, 0.0)
+	cap.material_override = brass
+	root.add_child(cap)
+
+	if is_corner:
+		var l := OmniLight3D.new()
+		l.light_color = Color(1.0, 0.76, 0.42)
+		l.light_energy = 1.05
+		l.omni_range = 13.0
+		l.position = Vector3(0.0, 2.1, 0.0)
+		l.shadow_enabled = false
+		root.add_child(l)
+	return root
+
+
+func _make_star_spark_mesh(outer_r: float, inner_r: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var c := Vector3.ZERO
+	var pts: Array[Vector3] = []
+	for i in 8:
+		var ang := TAU * float(i) / 8.0
+		var r := outer_r if (i % 2 == 0) else inner_r
+		pts.append(Vector3(cos(ang) * r, sin(ang) * r, 0.0))
+	for i in 8:
+		var p0 := pts[i]
+		var p1 := pts[(i + 1) % 8]
+		st.set_normal(Vector3(0.0, 0.0, 1.0))
+		st.add_vertex(c)
+		st.set_normal(Vector3(0.0, 0.0, 1.0))
+		st.add_vertex(p0)
+		st.set_normal(Vector3(0.0, 0.0, 1.0))
+		st.add_vertex(p1)
+	return st.commit()
 
 
 func _update_motes() -> void:
 	for item in _motes:
 		var n: MeshInstance3D = item["node"]
 		var b: Vector3 = item["base"]
-		var ph: float = item["phase"]
-		var sp: float = item["speed"]
-		n.position = b + Vector3(sin(_now * sp + ph) * 0.35, cos(_now * sp * 0.8 + ph) * 0.22, cos(_now * sp * 0.6 + ph) * 0.35)
+		var ph: float = float(item["phase"])
+		var sp: float = float(item["speed"])
+		var rise: float = float(item["rise"])
+		var min_y: float = float(item["min_y"])
+		var max_y: float = float(item["max_y"])
+		var span_y := max_y - min_y
+		var y := min_y + fposmod(b.y - min_y + _now * rise, span_y)
+		n.position = Vector3(
+			b.x + sin(_now * sp + ph) * 0.36,
+			y,
+			b.z + cos(_now * sp * 0.72 + ph) * 0.36
+		)
+		n.rotation.y = _now * float(item["rot_speed"]) + ph
+		n.rotation.z = sin(_now * sp * 0.9 + ph) * 0.45
+		var twinkle := 0.72 + 0.38 * sin(_now * (sp * 3.1) + ph)
+		n.scale = Vector3.ONE * (float(item["base_scale"]) * twinkle)
 
 
 ## 绑定工场手记，用于在未破译的新鬼头顶显示探索「？」标记。
@@ -1005,15 +1379,18 @@ func _update_observe_gizmos() -> void:
 				_obs_label.modulate = Palette.WARN
 			elif g.IsTopple():
 				_obs_label.position = Vector3(bw.x, ly + 1.32, bw.y)
-				_obs_label.text = ltag + ("锤鬼 · 推背高空俯砸 →" if g.layer > 0 else "锤鬼 · 推背砸向前格 →")
+				if sim.omni_trigger:
+					_obs_label.text = ltag + ("锤鬼 · 任意机关推即高空俯砸 →" if g.layer > 0 else "锤鬼 · 任意机关推即挥锤砸前 →")
+				else:
+					_obs_label.text = ltag + ("锤鬼 · 推背高空俯砸 →" if g.layer > 0 else "锤鬼 · 推背砸向前格 →")
 				_obs_label.modulate = Palette.WARN
 			elif g.IsMultiContact():
 				_obs_label.position = Vector3(fw.x, ly + 0.84, fw.y)
-				_obs_label.text = ltag + ("锚鬼 · 双支撑立正 ✓" if g.standing else "锚鬼 · 支撑 %d/%d（需双支撑）" % [g.last_contacts, g.contacts_required])
+				_obs_label.text = ltag + ("锚鬼 · 双机关驱动 ✓" if g.standing else "锚鬼 · 支撑 %d/%d（需 2 台机关）" % [g.last_contacts, g.contacts_required])
 				_obs_label.modulate = Palette.ACCENT if g.standing else Palette.WARN
 			else:
 				_obs_label.position = Vector3(fw.x, ly + 0.72, fw.y)
-				_obs_label.text = ltag + ("翘脚鬼 · 已立正 ✓" if g.standing else "翘脚鬼 · 顶绿球扶正")
+				_obs_label.text = ltag + ("翘脚鬼 · 发波中 ✓" if g.standing else ("翘脚鬼 · 任意机关对准即发波" if sim.omni_trigger else "翘脚鬼 · 顶绿球扶正"))
 				_obs_label.modulate = Palette.ACCENT
 		Sim.KIND_MECH:
 			var m: SimMechanism = sim.mechanisms.get(eid)
@@ -1108,22 +1485,39 @@ func _update_observe_gizmos() -> void:
 			_obs_head.visible = false
 			var spv := sim.PreviewPlacement(Sim.KIND_SWAPPER, s.type_id, s.cell, s.facing, s.layer)
 			var smech := int(spv.get("mechs_in", 0))
+			var sbelts := int(spv.get("belts_in", 0))
 			var sfront := bool(spv.get("front_belt", false))
 			var sback := bool(spv.get("back_belt", false))
 			var scol := Palette.ACCENT if (smech > 0 and sfront) else Palette.WARN
-			var stag := "装卸臂 · 照看%d台 · 青前取/琥珀后吐" % smech
-			if smech <= 0:
-				stag = "装卸臂 · 半径内无机关（需贴近机关）"
-				scol = Palette.WARN
-			elif not sfront:
-				stag = "装卸臂 · 缺青色前方来料带（按 R 旋转）"
-				scol = Palette.WARN
-			elif sback:
-				stag = "装卸臂 · 照看%d台 · 前吃后吐已连通 ✓" % smech
-				scol = Palette.ACCENT
+			var stag := ""
+			if sim.direct_belt_loop:
+				_obs_foot.visible = false
+				_obs_body.visible = true
+				_obs_body.position = Vector3(s.base.x, ly + 0.14, s.base.y)
+				_obs_vec.visible = false
+				if smech <= 0:
+					stag = "装卸臂 · 半径内无机关（可跨格/跨±1层）"
+					scol = Palette.WARN
+				elif sbelts <= 0:
+					stag = "装卸臂 · 照看%d台 · 附近需铺传送带" % smech
+					scol = Palette.WARN
+				else:
+					stag = "装卸臂 · 照看%d台 · 连接%d格传送带 ✓" % [smech, sbelts]
+					scol = Palette.ACCENT
 			else:
-				stag = "装卸臂 · 照看%d台 · 前带已通/后吐空地" % smech
-				scol = Palette.CRYSTAL
+				stag = "装卸臂 · 照看%d台 · 青前取/琥珀后吐" % smech
+				if smech <= 0:
+					stag = "装卸臂 · 半径内无机关（需贴近机关）"
+					scol = Palette.WARN
+				elif not sfront:
+					stag = "装卸臂 · 缺青色前方来料带（按 R 旋转）"
+					scol = Palette.WARN
+				elif sback:
+					stag = "装卸臂 · 照看%d台 · 前吃后吐已连通 ✓" % smech
+					scol = Palette.ACCENT
+				else:
+					stag = "装卸臂 · 照看%d台 · 前带已通/后吐空地" % smech
+					scol = Palette.CRYSTAL
 			_obs_label.visible = true
 			_obs_label.position = Vector3(s.base.x, ly + 1.08, s.base.y)
 			_obs_label.text = stag
@@ -1150,18 +1544,64 @@ func _build_bounds() -> void:
 	var max_w := sim.grid.CellToWorld(r.position + r.size - Vector2i.ONE) + Vector2(0.5, 0.5) * sim.grid.cell_size
 	var mid := (min_w + max_w) * 0.5
 	var span := max_w - min_w
-	var mat := Palette.Additive(Palette.ACCENT, 0.34)
-	var thick := 0.048
-	_bounds_nodes.append(_add_bar(Vector3(mid.x, 0.06, min_w.y), Vector3(span.x + thick, 0.02, thick), mat))
-	_bounds_nodes.append(_add_bar(Vector3(mid.x, 0.06, max_w.y), Vector3(span.x + thick, 0.02, thick), mat))
-	_bounds_nodes.append(_add_bar(Vector3(min_w.x, 0.06, mid.y), Vector3(thick, 0.02, span.y + thick), mat))
-	_bounds_nodes.append(_add_bar(Vector3(max_w.x, 0.06, mid.y), Vector3(thick, 0.02, span.y + thick), mat))
+
+	# 锻铁包边 + 做旧黄铜细框（沉稳耐看，告别刺眼白条）
+	var ivory_mat := Palette.Solid(Color(0.11, 0.095, 0.14), 0.72, 0.42)
+	var brass_mat := Palette.Solid(Color(0.76, 0.58, 0.29), 0.85, 0.28)
+	var iron_mat := Palette.Solid(Color(0.12, 0.11, 0.16), 0.76, 0.40)
+	var ink_mat := Palette.Solid(Color(0.03, 0.025, 0.045), 0.0, 0.92)
+	var lamp_warm := Palette.Glow(Color(1.0, 0.84, 0.52), 1.35)
+	var lamp_teal := Palette.Glow(Palette.CRYSTAL, 1.25)
+
+	var lip_t := 0.135
+	_bounds_nodes.append(_add_bar(Vector3(mid.x, 0.032, min_w.y), Vector3(span.x + lip_t, 0.022, lip_t), ivory_mat))
+	_bounds_nodes.append(_add_bar(Vector3(mid.x, 0.032, max_w.y), Vector3(span.x + lip_t, 0.022, lip_t), ivory_mat))
+	_bounds_nodes.append(_add_bar(Vector3(min_w.x, 0.032, mid.y), Vector3(lip_t, 0.022, span.y + lip_t), ivory_mat))
+	_bounds_nodes.append(_add_bar(Vector3(max_w.x, 0.032, mid.y), Vector3(lip_t, 0.022, span.y + lip_t), ivory_mat))
+
+	var thick := 0.074
+	_bounds_nodes.append(_add_bar(Vector3(mid.x, 0.068, min_w.y), Vector3(span.x + thick, 0.046, thick), brass_mat))
+	_bounds_nodes.append(_add_bar(Vector3(mid.x, 0.068, max_w.y), Vector3(span.x + thick, 0.046, thick), brass_mat))
+	_bounds_nodes.append(_add_bar(Vector3(min_w.x, 0.068, mid.y), Vector3(thick, 0.046, span.y + thick), brass_mat))
+	_bounds_nodes.append(_add_bar(Vector3(max_w.x, 0.068, mid.y), Vector3(thick, 0.046, span.y + thick), brass_mat))
+
+	# 长边中点镶嵌小黄铜铆钉角标，扩地后边框依然精致
+	for i in range(1, maxi(1, int(round(span.x / 3.0)))):
+		var tx := lerpf(min_w.x, max_w.x, float(i) / float(maxi(1, int(round(span.x / 3.0)))))
+		_bounds_nodes.append(_add_bar(Vector3(tx, 0.092, min_w.y), Vector3(0.09, 0.022, 0.14), iron_mat))
+		_bounds_nodes.append(_add_bar(Vector3(tx, 0.092, max_w.y), Vector3(0.09, 0.022, 0.14), iron_mat))
+	for i in range(1, maxi(1, int(round(span.y / 3.0)))):
+		var tz := lerpf(min_w.y, max_w.y, float(i) / float(maxi(1, int(round(span.y / 3.0)))))
+		_bounds_nodes.append(_add_bar(Vector3(min_w.x, 0.092, tz), Vector3(0.14, 0.022, 0.09), iron_mat))
+		_bounds_nodes.append(_add_bar(Vector3(max_w.x, 0.092, tz), Vector3(0.14, 0.022, 0.09), iron_mat))
+
+	# 四角蒸汽朋克黄铜提灯柱
+	var corners := [
+		Vector2(min_w.x, min_w.y),
+		Vector2(max_w.x, min_w.y),
+		Vector2(min_w.x, max_w.y),
+		Vector2(max_w.x, max_w.y),
+	]
+	for i in corners.size():
+		var cp: Vector2 = corners[i]
+		_bounds_nodes.append(_add_bar(Vector3(cp.x, 0.055, cp.y), Vector3(0.28, 0.11, 0.28), ink_mat))
+		_bounds_nodes.append(_add_bar(Vector3(cp.x, 0.135, cp.y), Vector3(0.22, 0.07, 0.22), brass_mat))
+		_bounds_nodes.append(_add_bar(Vector3(cp.x, 0.36, cp.y), Vector3(0.11, 0.42, 0.11), iron_mat))
+		_bounds_nodes.append(_add_bar(Vector3(cp.x, 0.58, cp.y), Vector3(0.19, 0.045, 0.19), brass_mat))
+		_bounds_nodes.append(_add_bar(Vector3(cp.x, 0.69, cp.y), Vector3(0.13, 0.17, 0.13), lamp_warm if i % 2 == 0 else lamp_teal))
+		_bounds_nodes.append(_add_bar(Vector3(cp.x, 0.80, cp.y), Vector3(0.21, 0.05, 0.21), brass_mat))
+		_bounds_nodes.append(_add_bar(Vector3(cp.x, 0.88, cp.y), Vector3(0.06, 0.11, 0.06), brass_mat))
 
 
 func _on_territory_expanded(_rect: Rect2i, _annexed: int) -> void:
+	if _ground_mat != null and sim != null:
+		_ground_mat.set_shader_parameter("field_size", Vector2(float(sim.grid.width), float(sim.grid.height)))
+		_ground_mat.set_shader_parameter("build_bounds", _build_bounds_vec4())
+	if _layer_grid_mat != null and sim != null:
+		_layer_grid_mat.set_shader_parameter("build_bounds", _build_bounds_vec4())
 	_build_bounds()
 	_rebuild_outlaw_rings()
-	_play_ring(Vector2.ZERO, float(maxi(sim.grid.build_rect.size.x, sim.grid.build_rect.size.y)) * 0.65, Palette.ACCENT, 0.9)
+	_play_ring(Vector2.ZERO, float(maxi(sim.grid.build_rect.size.x, sim.grid.build_rect.size.y)) * 0.65, Palette.WARN, 0.9)
 	if _heat != null:
 		_heat.RefreshNow()
 
@@ -1190,46 +1630,59 @@ func _rebuild_outlaw_rings() -> void:
 
 
 func _build_center() -> void:
+	# 贴地镶嵌式暗金哥特圣域纹（完全贴平 y=0.012，绝不再用厚黑棕甜甜圈或凸起白块穿模传送带！）
 	var ring := MeshInstance3D.new()
-	ring.mesh = _ring_mesh(maxf(0.1, sim.center_radius - 0.14), sim.center_radius, 72)
-	ring.position = Vector3(0, 0.1, 0)
-	var ring_mat := Palette.Glow(Color(0.85, 0.10, 0.16), 2.0)
+	ring.mesh = _ring_mesh(maxf(0.1, sim.center_radius - 0.045), sim.center_radius, 72)
+	ring.position = Vector3(0, 0.014, 0)
+	var ring_mat := Palette.Glow(Color(0.76, 0.56, 0.26), 0.22)
 	ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	ring.material_override = ring_mat
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(ring)
 
-	# 内护符环：更细腻地表达「中央圣域」
-	var inner := MeshInstance3D.new()
-	inner.mesh = _ring_mesh(maxf(0.08, sim.center_radius * 0.54), maxf(0.12, sim.center_radius * 0.58), 48)
-	inner.position = Vector3(0, 0.095, 0)
-	inner.material_override = Palette.Additive(Palette.DANGER, 0.24)
-	inner.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(inner)
+	var ruby_hair := MeshInstance3D.new()
+	ruby_hair.mesh = _ring_mesh(maxf(0.08, sim.center_radius - 0.085), maxf(0.10, sim.center_radius - 0.062), 72)
+	ruby_hair.position = Vector3(0, 0.012, 0)
+	var ruby_mat := Palette.Additive(Color(0.74, 0.18, 0.22), 0.16)
+	ruby_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	ruby_hair.material_override = ruby_mat
+	ruby_hair.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(ruby_hair)
 
-	var altar_art := ArtRegistry.InstantiateVisual("environment", "altar", 0.36)
+	# 内层极细暗金符文环（紧贴地砖，优雅不抢戏）
+	var gold_ring := MeshInstance3D.new()
+	gold_ring.mesh = _ring_mesh(maxf(0.08, sim.center_radius * 0.57), maxf(0.11, sim.center_radius * 0.595), 56)
+	gold_ring.position = Vector3(0, 0.012, 0)
+	var gold_mat := Palette.Additive(Color(0.78, 0.58, 0.28), 0.14)
+	gold_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	gold_ring.material_override = gold_mat
+	gold_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(gold_ring)
+
+	var altar_art := ArtRegistry.InstantiateVisual("environment", "altar", 0.28)
 	if bool(altar_art.get("ok", false)):
 		var ar := altar_art["root"] as Node3D
-		ar.position = Vector3(0, 0.02, 0)
+		ar.position = Vector3(0, 0.01, 0)
 		add_child(ar)
 
 	for i in 8:
 		var a := TAU * float(i) / 8.0
+		var is_cardinal := (i % 2 == 0)
 		var tick := MeshInstance3D.new()
 		var box := BoxMesh.new()
-		box.size = Vector3(0.06, 0.03, 0.22)
+		box.size = Vector3(0.042 if is_cardinal else 0.028, 0.010, 0.18 if is_cardinal else 0.12)
 		tick.mesh = box
-		tick.position = Vector3(cos(a) * (sim.center_radius - 0.34), 0.1, sin(a) * (sim.center_radius - 0.34))
+		tick.position = Vector3(cos(a) * (sim.center_radius - 0.14), 0.016, sin(a) * (sim.center_radius - 0.14))
 		tick.rotation.y = -a
-		tick.material_override = Palette.Glow(Palette.DANGER.darkened(0.1), 1.1)
+		tick.material_override = Palette.Glow(Color(0.78, 0.58, 0.28) if is_cardinal else Color(0.58, 0.16, 0.20), 0.28)
 		tick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(tick)
 
 	var light := OmniLight3D.new()
-	light.light_color = Palette.DANGER
-	light.light_energy = 1.4
-	light.omni_range = 6.0
-	light.position = Vector3(0, 1.5, 0)
+	light.light_color = Color(0.98, 0.62, 0.34)
+	light.light_energy = 1.10
+	light.omni_range = 6.8
+	light.position = Vector3(0, 1.8, 0)
 	add_child(light)
 
 
@@ -1257,52 +1710,54 @@ func ShowCellMarker(cell: Vector2i, color: Color, label_text: String = "") -> vo
 
 		_tut_marker_pillar = MeshInstance3D.new()
 		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.08
-		cyl.bottom_radius = 0.36
-		cyl.height = 3.6
+		cyl.top_radius = 0.04
+		cyl.bottom_radius = 0.19
+		cyl.height = 2.8
 		cyl.radial_segments = 16
 		_tut_marker_pillar.mesh = cyl
-		_tut_marker_pillar.position.y = 1.84
+		_tut_marker_pillar.position.y = 1.44
 		_tut_marker_pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_tut_marker.add_child(_tut_marker_pillar)
 
 		_tut_marker_chevron = MeshInstance3D.new()
 		var cone := CylinderMesh.new()
-		cone.top_radius = 0.28
-		cone.bottom_radius = 0.02
-		cone.height = 0.48
+		cone.top_radius = 0.13
+		cone.bottom_radius = 0.015
+		cone.height = 0.26
 		cone.radial_segments = 4
 		_tut_marker_chevron.mesh = cone
-		_tut_marker_chevron.position.y = 1.78
+		_tut_marker_chevron.position.y = 2.02
 		_tut_marker_chevron.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_tut_marker.add_child(_tut_marker_chevron)
 
 		_tut_marker_label = Label3D.new()
-		_tut_marker_label.font_size = 44
+		_tut_marker_label.font_size = 46
 		_tut_marker_label.pixel_size = 0.0038
-		_tut_marker_label.position.y = 3.05
+		_tut_marker_label.position.y = 2.95
 		_tut_marker_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		_tut_marker_label.outline_modulate = Color(0.015, 0.025, 0.04, 0.98)
-		_tut_marker_label.outline_size = 11
+		_tut_marker_label.outline_modulate = Color(0.01, 0.015, 0.025, 0.98)
+		_tut_marker_label.outline_size = 14
 		_tut_marker_label.no_depth_test = true
 		_tut_marker.add_child(_tut_marker_label)
 
 		_tut_marker_light = OmniLight3D.new()
-		_tut_marker_light.position.y = 1.25
-		_tut_marker_light.omni_range = 3.8
-		_tut_marker_light.light_energy = 1.45
+		_tut_marker_light.position.y = 1.15
+		_tut_marker_light.omni_range = 3.2
+		_tut_marker_light.light_energy = 0.55
 		_tut_marker.add_child(_tut_marker_light)
 
 	var w := sim.grid.CellToWorld(cell)
 	_tut_marker.position = Vector3(w.x, 0.0, w.y)
-	_tut_marker_ring.material_override = Palette.Glow(color, 2.5)
-	_tut_marker_ring2.material_override = Palette.Glow(color.lightened(0.28), 2.8)
-	_tut_marker_pillar.material_override = Palette.Additive(color, 0.30)
-	_tut_marker_chevron.material_override = Palette.Glow(color.lightened(0.20), 2.6)
+	_tut_marker_ring.material_override = Palette.Glow(color, 0.52)
+	_tut_marker_ring2.material_override = Palette.Glow(color.lightened(0.14), 0.58)
+	_tut_marker_pillar.material_override = Palette.Additive(color, 0.035)
+	_tut_marker_chevron.material_override = Palette.Glow(color, 0.65)
 	_tut_marker_light.light_color = color
+	_tut_marker_light.light_energy = 0.35
 	_tut_marker_label.text = label_text
 	_tut_marker_label.modulate = color.lightened(0.32)
-	_tut_marker_label.visible = not label_text.is_empty()
+	# 增量模式由底部「幽灵工头对话框」说话，3D 世界只留优雅跳动尖标与引流光带，不再堆砌浮空系统字！
+	_tut_marker_label.visible = (not sim.incremental) and (not label_text.is_empty())
 	_tut_marker.visible = true
 	_tut_marker_t = 0.0
 
@@ -1325,48 +1780,48 @@ func ShowSecondaryCellMarker(cell: Vector2i, color: Color, label_text: String = 
 
 		_tut_marker2_pillar = MeshInstance3D.new()
 		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.06
-		cyl.bottom_radius = 0.28
-		cyl.height = 2.8
+		cyl.top_radius = 0.035
+		cyl.bottom_radius = 0.16
+		cyl.height = 2.2
 		cyl.radial_segments = 14
 		_tut_marker2_pillar.mesh = cyl
-		_tut_marker2_pillar.position.y = 1.44
+		_tut_marker2_pillar.position.y = 1.14
 		_tut_marker2_pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_tut_marker2.add_child(_tut_marker2_pillar)
 
 		_tut_marker2_chevron = MeshInstance3D.new()
 		var cone := CylinderMesh.new()
-		cone.top_radius = 0.22
-		cone.bottom_radius = 0.02
-		cone.height = 0.38
+		cone.top_radius = 0.12
+		cone.bottom_radius = 0.015
+		cone.height = 0.24
 		cone.radial_segments = 4
 		_tut_marker2_chevron.mesh = cone
-		_tut_marker2_chevron.position.y = 1.55
+		_tut_marker2_chevron.position.y = 1.88
 		_tut_marker2_chevron.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_tut_marker2.add_child(_tut_marker2_chevron)
 
 		_tut_marker2_label = Label3D.new()
-		_tut_marker2_label.font_size = 42
-		_tut_marker2_label.pixel_size = 0.0036
-		_tut_marker2_label.position.y = 0.78
+		_tut_marker2_label.font_size = 44
+		_tut_marker2_label.pixel_size = 0.0038
+		_tut_marker2_label.position.y = 2.25
 		_tut_marker2_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		_tut_marker2_label.outline_modulate = Color(0.015, 0.025, 0.04, 0.98)
-		_tut_marker2_label.outline_size = 10
+		_tut_marker2_label.outline_modulate = Color(0.01, 0.015, 0.025, 0.98)
+		_tut_marker2_label.outline_size = 14
 		_tut_marker2_label.no_depth_test = true
 		_tut_marker2.add_child(_tut_marker2_label)
 
 	var w := sim.grid.CellToWorld(cell)
 	_tut_marker2.position = Vector3(w.x, 0.0, w.y)
-	_tut_marker2_ring.material_override = Palette.Glow(color, 2.2)
-	_tut_marker2_pillar.material_override = Palette.Additive(color, 0.24)
-	_tut_marker2_chevron.material_override = Palette.Glow(color.lightened(0.22), 2.4)
+	_tut_marker2_ring.material_override = Palette.Glow(color, 0.50)
+	_tut_marker2_pillar.material_override = Palette.Additive(color, 0.03)
+	_tut_marker2_chevron.material_override = Palette.Glow(color, 0.62)
 	_tut_marker2_label.text = label_text
-	_tut_marker2_label.modulate = color.lightened(0.28)
-	_tut_marker2_label.visible = not label_text.is_empty()
+	_tut_marker2_label.modulate = Color(1.0, 0.94, 0.72)
+	_tut_marker2_label.visible = (not sim.incremental) and (not label_text.is_empty())
 	if sim.grid.InField(connect_from) and connect_from != cell:
 		var away := (w - sim.grid.CellToWorld(connect_from)).normalized()
-		_tut_marker2_label.position.x = away.x * 0.55
-		_tut_marker2_label.position.z = away.y * 0.55
+		_tut_marker2_label.position.x = away.x * 0.85
+		_tut_marker2_label.position.z = away.y * 0.85
 	else:
 		_tut_marker2_label.position.x = 0.0
 		_tut_marker2_label.position.z = 0.0
@@ -1549,28 +2004,90 @@ func SetHeldPreview(cell: Vector2i, valid: bool, layer: int = 0) -> void:
 	_held_preview.visible = true
 
 
-## 撑鬼的支撑连杆：每 0.1 秒从 Sim.links 同步一次（按真实楼层高度定位）。
+## 实时 3D 因果连线（每 0.1 秒同步）：
+##   - 撑鬼支撑连杆 + 通电机关 ──(推力/长撬/垂直顶升)──▶ 对应受驱鬼，让场上所有触发关系一目了然！
 func _update_links() -> void:
-	var count: int = sim.links.size()
+	var segs: Array = []  # Array[Dictionary{a: Vector3, b: Vector3, layer: int}]
+	for link in sim.links:
+		var from_g: SimGhost = sim.ghosts.get(int(link.get("from", -1)))
+		var to_g: SimGhost = sim.ghosts.get(int(link.get("to", -1)))
+		if from_g != null and to_g != null:
+			segs.append({
+				"a": Vector3(from_g.base.x, sim.grid.LayerY(from_g.layer) + 0.52, from_g.base.y),
+				"b": Vector3(to_g.base.x, sim.grid.LayerY(to_g.layer) + 0.52, to_g.base.y),
+				"layer": maxi(from_g.layer, to_g.layer),
+			})
+	# 通电机关 → 受触发鬼的 3D 实景金色动力光束
+	for mid in sim.mechanisms:
+		var m: SimMechanism = sim.mechanisms[mid]
+		if not m.pushing or not m.AppliesTorque():
+			continue
+		var my := sim.grid.LayerY(m.layer) + 0.34
+		if m.IsVerticalLift():
+			var ue := sim.CellEntity(m.cell, m.layer + 1)
+			if String(ue.get("kind", "")) == Sim.KIND_GHOST:
+				var ug: SimGhost = sim.ghosts.get(int(ue.get("id", -1)))
+				if ug != null and not ug.IsRelay():
+					segs.append({
+						"a": Vector3(m.base.x, my, m.base.y),
+						"b": Vector3(ug.base.x, sim.grid.LayerY(ug.layer) + 0.25, ug.base.y),
+						"layer": ug.layer,
+					})
+			continue
+		for gid in sim.ghosts:
+			var g: SimGhost = sim.ghosts[gid]
+			if g.IsRelay() or g.layer != m.layer:
+				continue
+			if sim.MechanismDrivesGhost(m, g):
+				segs.append({
+					"a": Vector3(m.base.x, my, m.base.y),
+					"b": Vector3(g.base.x, sim.grid.LayerY(g.layer) + 0.34, g.base.y),
+					"layer": m.layer,
+				})
+	# 直连闭环传送带 ↔ 相邻机关的精巧低位供能连接杆（让玩家一眼看出闭环已接入机关）
+	if sim.direct_belt_loop:
+		var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+		for mid in sim.mechanisms:
+			var m2: SimMechanism = sim.mechanisms[mid]
+			var my2 := sim.grid.LayerY(m2.layer) + 0.14
+			for d in dirs:
+				var be := sim.CellEntity(m2.cell + d, m2.layer)
+				if String(be.get("kind", "")) != Sim.KIND_BELT:
+					continue
+				var bid := int(be.get("id", -1))
+				if sim.BeltLoopIds(bid).is_empty():
+					continue
+				var b2: SimBelt = sim.belts.get(bid)
+				if b2 != null:
+					segs.append({
+						"a": Vector3(m2.base.x, my2, m2.base.y),
+						"b": Vector3(b2.base.x, my2, b2.base.y),
+						"layer": m2.layer,
+					})
+					break
+
+	var count := segs.size()
 	for i in _link_nodes.size():
 		var n: MeshInstance3D = _link_nodes[i]
 		if is_instance_valid(n):
 			n.visible = i < count
 	for i in count:
-		var link: Dictionary = sim.links[i]
-		var from_g: SimGhost = sim.ghosts.get(int(link.get("from", -1)))
-		var to_g: SimGhost = sim.ghosts.get(int(link.get("to", -1)))
-		if from_g == null or to_g == null:
+		var seg: Dictionary = segs[i]
+		var a: Vector3 = seg["a"]
+		var b: Vector3 = seg["b"]
+		var d := b - a
+		var dist := d.length()
+		if dist < 0.08:
 			continue
 		var node := _ensure_link_node(i)
-		var a := from_g.base
-		var b := to_g.base
-		var mid := (a + b) * 0.5
-		var d := b - a
-		node.position = Vector3(mid.x, sim.grid.LayerY(from_g.layer) + 0.52, mid.y)
-		node.rotation.y = atan2(-d.y, d.x)
-		node.scale = Vector3(maxf(0.2, d.length()), 1.0, 1.0)
-		node.visible = (not _slice_mode) or from_g.layer <= _active_layer
+		node.position = (a + b) * 0.5
+		if Vector2(d.x, d.z).length_squared() > 0.0001:
+			node.look_at(b, Vector3.UP)
+			node.rotate_object_local(Vector3.UP, PI * 0.5)
+		else:
+			node.rotation = Vector3(0.0, 0.0, PI * 0.5)
+		node.scale = Vector3(dist, 1.0, 1.0)
+		node.visible = (not _slice_mode) or int(seg["layer"]) <= _active_layer
 
 
 func _ensure_link_node(index: int) -> MeshInstance3D:
@@ -1647,7 +2164,7 @@ func _update_arcs(dt: float) -> void:
 
 
 ## 越线抹杀时的金色垂直光柱（一拱全爆的瞬时视觉重击）。
-func _play_pillar(pos: Vector2, color: Color, dur: float = 0.42) -> void:
+func _play_pillar(pos: Vector2, color: Color, dur: float = 0.28) -> void:
 	var slot: Dictionary = {}
 	for item in _pillars:
 		if float(item["life"]) <= 0.0:
@@ -1658,25 +2175,25 @@ func _play_pillar(pos: Vector2, color: Color, dur: float = 0.42) -> void:
 			return
 		var node := MeshInstance3D.new()
 		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.16
-		cyl.bottom_radius = 0.34
-		cyl.height = 4.6
+		cyl.top_radius = 0.10
+		cyl.bottom_radius = 0.22
+		cyl.height = 3.2
 		cyl.radial_segments = 14
 		node.mesh = cyl
-		var mat := Palette.Additive(color, 0.7)
+		var mat := Palette.Additive(color, 0.30)
 		node.material_override = mat
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(node)
 		slot = {"node": node, "mat": mat, "life": 0.0, "dur": dur, "col": color}
 		_pillars.append(slot)
 	var n: MeshInstance3D = slot["node"]
-	n.position = Vector3(pos.x, 2.3, pos.y)
+	n.position = Vector3(pos.x, 1.6, pos.y)
 	n.scale = Vector3.ONE
 	n.visible = true
 	slot["life"] = dur
 	slot["dur"] = dur
 	slot["col"] = color
-	(slot["mat"] as StandardMaterial3D).albedo_color = Color(color.r, color.g, color.b, 0.72)
+	(slot["mat"] as StandardMaterial3D).albedo_color = Color(color.r, color.g, color.b, 0.30)
 
 
 func _update_pillars(dt: float) -> void:
@@ -1692,8 +2209,8 @@ func _update_pillars(dt: float) -> void:
 		else:
 			var t := clampf(life / maxf(0.01, float(item["dur"])), 0.0, 1.0)
 			var c: Color = item["col"]
-			n.scale = Vector3(1.0 + (1.0 - t) * 0.9, 0.6 + t * 0.6, 1.0 + (1.0 - t) * 0.9)
-			(item["mat"] as StandardMaterial3D).albedo_color = Color(c.r, c.g, c.b, t * 0.72)
+			n.scale = Vector3(1.0 + (1.0 - t) * 0.5, 0.6 + t * 0.5, 1.0 + (1.0 - t) * 0.5)
+			(item["mat"] as StandardMaterial3D).albedo_color = Color(c.r, c.g, c.b, t * 0.30)
 
 
 ## 魅正在啃食越界造物时画一条红色咬合线。
@@ -1728,9 +2245,14 @@ func _update_chew_lines() -> void:
 func _on_ghost_struck(striker_id: int, target_id: int, pos: Vector2, helps: bool) -> void:
 	var sg: SimGhost = sim.ghosts.get(striker_id)
 	var tg: SimGhost = sim.ghosts.get(target_id)
-	var hy := (sim.grid.LayerY(tg.layer) + 0.08) if tg != null else 0.08
+	var sv: GhostView = _ghost_nodes.get(striker_id)
+	if sv != null and is_instance_valid(sv):
+		sv.PlayStrikeAnim()
+	var tv: GhostView = _ghost_nodes.get(target_id)
+	if tv != null and is_instance_valid(tv):
+		tv.PlayStruckAnim()
 	var col := Palette.ACCENT if helps else Palette.WARN
-	_play_ring(pos, 1.75, col, 0.40, hy)
+	_play_ring(pos, 1.35, col, 0.34, 0.055)
 	if sg != null and tg != null:
 		var from_p := Vector3(sg.base.x, sim.grid.LayerY(sg.layer) + 0.72, sg.base.y)
 		var to_p := Vector3(tg.base.x, sim.grid.LayerY(tg.layer) + 0.56, tg.base.y)
@@ -1743,6 +2265,23 @@ func _on_crystal_charged(ghost_id: int, crystal_id: int, from_pos: Vector2, to_p
 	var from_y := (sim.grid.LayerY(g.layer) + 0.65) if g != null else 0.55
 	var to_p := sim.CrystalWorld3(c) if c != null else Vector3(to_pos.x, 0.42, to_pos.y)
 	_play_arc3(Vector3(from_pos.x, from_y, from_pos.y), to_p, Palette.CRYSTAL, 0.36)
+	var cv: CrystalView = _crystal_nodes.get(crystal_id)
+	if cv != null and is_instance_valid(cv):
+		cv.PlayChargePop()
+	_play_ring(Vector2(to_p.x, to_p.z), 0.62, Palette.CRYSTAL, 0.28, to_p.y - 0.14)
+
+
+## 传送带闭环接通瞬间：依次点亮整圈带子的流光并迸发金青谐振环！
+func PlayLoopClosedFx(belt_ids: Array, layer: int) -> void:
+	var ly := sim.grid.LayerY(layer) + 0.12
+	for raw_id in belt_ids:
+		var bid := int(raw_id)
+		var bv: BeltView = _belt_nodes.get(bid)
+		if bv != null and is_instance_valid(bv):
+			bv.FlashLoopGlow(1.15)
+		var b: SimBelt = sim.belts.get(bid)
+		if b != null:
+			_play_ring(b.base, 0.85, Palette.ACCENT, 0.42, ly)
 
 
 func _process(delta: float) -> void:
@@ -1757,7 +2296,7 @@ func _process(delta: float) -> void:
 			if _tut_marker_ring2 != null:
 				_tut_marker_ring2.scale = Vector3(s_in, 1.0, s_in)
 			if _tut_marker_chevron != null:
-				_tut_marker_chevron.position.y = 1.78 + bob
+				_tut_marker_chevron.position.y = 2.02 + bob
 				_tut_marker_chevron.rotation.y += delta * 2.2
 			if _tut_marker_label != null:
 				_tut_marker_label.position.y = 3.05 + bob * 0.45
@@ -1765,10 +2304,10 @@ func _process(delta: float) -> void:
 			if _tut_marker2_ring != null:
 				_tut_marker2_ring.scale = Vector3(s, 1.0, s)
 			if _tut_marker2_chevron != null:
-				_tut_marker2_chevron.position.y = 1.00 - bob * 0.45
+				_tut_marker2_chevron.position.y = 1.88 - bob * 0.30
 				_tut_marker2_chevron.rotation.y -= delta * 2.0
 			if _tut_marker2_label != null:
-				_tut_marker2_label.position.y = 0.78 - bob * 0.28
+				_tut_marker2_label.position.y = 2.18 + bob * 0.25
 		if _tut_beam != null and _tut_beam.visible and _tut_beam_mat != null:
 			_tut_beam_mat.albedo_color.a = 0.45 + 0.35 * (0.5 + 0.5 * sin(_tut_marker_t * 6.5))
 	if _select_marker != null and _select_marker.visible:
@@ -1908,7 +2447,7 @@ func _update_spawn_markers() -> void:
 			col = Palette.WARN
 
 		marker.position = Vector3(dir_out.x * outer_r, 0.56, dir_out.y * outer_r)
-		marker.visible = is_prep
+		marker.visible = is_prep and not sim.incremental
 		marker.scale = Vector3(1.5, 1.8, 1.5) if is_boss else Vector3.ONE
 		var mat: StandardMaterial3D = _marker_mats[i]
 		mat.albedo_color = Color(col.r, col.g, col.b, pulse)
@@ -1921,12 +2460,12 @@ func _update_spawn_markers() -> void:
 		lane_root.rotation.y = atan2(-dir_out.x, -dir_out.y)
 
 		var line: MeshInstance3D = lane["line"]
-		line.scale = Vector3(1.6 if is_boss else 1.0, 1.0, lane_len)
+		line.scale = Vector3(1.2 if is_boss else 0.75, 1.0, lane_len)
 		var lmat: StandardMaterial3D = lane["line_mat"]
-		lmat.albedo_color = Color(col.r, col.g, col.b, (0.20 + 0.08 * sin(_now * 3.0)) * intensity)
+		lmat.albedo_color = Color(col.r, col.g, col.b, (0.07 + 0.03 * sin(_now * 3.0)) * intensity)
 
 		var cmat: StandardMaterial3D = lane["chev_mat"]
-		cmat.albedo_color = Color(col.r, col.g, col.b, (0.58 + 0.22 * sin(_now * 4.2)) * intensity)
+		cmat.albedo_color = Color(col.r, col.g, col.b, (0.24 + 0.10 * sin(_now * 4.2)) * intensity)
 		var chevs: Array = lane["chevrons"]
 		var flow_speed := 0.44 if is_boss else 0.58
 		for k in chevs.size():
@@ -2167,8 +2706,35 @@ func _on_swapper_worked(swapper_id: int, mech_id: int, _crystal_id: int) -> void
 		_heat.RefreshNow()
 
 
-func _on_crystal_moved(_mech_id: int, _crystal_id: int) -> void:
+func _on_crystal_moved(mech_id: int, crystal_id: int) -> void:
 	# CrystalView 每帧直接同步插槽/地面/手持/带面坐标，绝不重建实体或敌人节点！
+	if sim != null and sim.direct_belt_loop:
+		var m: SimMechanism = sim.mechanisms.get(mech_id)
+		var c: SimCrystal = sim.crystals.get(crystal_id)
+		if m != null and c != null:
+			var my := sim.grid.LayerY(m.layer)
+			if c.ride_belt >= 0 and sim.belts.has(c.ride_belt):
+				var b: SimBelt = sim.belts[c.ride_belt]
+				_play_arc3(
+					Vector3(m.base.x, my + 0.55, m.base.y),
+					Vector3(b.base.x, sim.grid.LayerY(b.layer) + 0.32, b.base.y),
+					Palette.WARN, 0.34
+				)
+				_play_ring(b.base, 0.55, Palette.WARN, 0.24, sim.grid.LayerY(b.layer) + 0.12)
+			elif c.slotted_in == m.id:
+				var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+				for d in dirs:
+					var e := sim.CellEntity(m.cell + d, m.layer)
+					if String(e.get("kind", "")) == Sim.KIND_BELT:
+						var nb: SimBelt = sim.belts.get(int(e.get("id", -1)))
+						if nb != null and not nb.IsElevator():
+							_play_arc3(
+								Vector3(nb.base.x, sim.grid.LayerY(nb.layer) + 0.34, nb.base.y),
+								Vector3(m.base.x, my + 0.58, m.base.y),
+								Palette.SPIRIT, 0.34
+							)
+							_play_ring(m.base, 0.68, Palette.SPIRIT, 0.26, my + 0.10)
+							break
 	if _heat != null:
 		_heat.RefreshNow()
 
@@ -2199,11 +2765,10 @@ func _on_enemy_killed(enemy_id: int, pos: Vector2, by_clear: bool) -> void:
 	_enemy_nodes.erase(enemy_id)
 	_dmg_flash_gate.erase(enemy_id)
 	if by_clear:
-		_play_ring(pos, 3.0, Palette.WARN, 0.52)
-		_play_ring(pos, 1.55, Color(1.0, 0.98, 0.88), 0.32)
-		_play_pillar(pos, Palette.WARN, 0.48)
+		_play_ring(pos, 1.8, Palette.WARN, 0.38, 0.055)
+		_play_pillar(pos, Palette.WARN, 0.28)
 	else:
-		_play_ring(pos, 1.25, Palette.ENEMY, 0.30)
+		_play_ring(pos, 0.85, Palette.ENEMY, 0.24, 0.055)
 
 
 func _on_enemy_breached(enemy_id: int, _total: int) -> void:
@@ -2218,13 +2783,14 @@ func _on_enemy_breached(enemy_id: int, _total: int) -> void:
 
 
 func _on_pulse(ghost_id: int, pos: Vector2, _amplitude: float, _period: float) -> void:
+	var gv: GhostView = _ghost_nodes.get(ghost_id)
+	if gv != null and is_instance_valid(gv):
+		gv.PlayPulseAnim()
 	var g: SimGhost = sim.ghosts.get(ghost_id)
 	var range_units := g.EffRange() if g != null else 6.0
 	var col := Palette.GHOST
-	var hy := 0.055
 	if g != null:
 		col = Color(String(g.def.get("geometry", {}).get("glow", "#79d4ff")))
-		hy = sim.grid.LayerY(g.layer) + 0.075
 		# 接力鬼触发脉冲时，画出从最近活跃波源到它的紫色接力链光束
 		if g.IsRelay():
 			var best_src: SimGhost = null
@@ -2245,21 +2811,23 @@ func _on_pulse(ghost_id: int, pos: Vector2, _amplitude: float, _period: float) -
 					Vector3(g.base.x, sim.grid.LayerY(g.layer) + 0.72, g.base.y),
 					Color(0.76, 0.62, 1.0), 0.42
 				)
-	_play_ring(pos, range_units, col, 0.82, hy)
+	# 脉冲细纹始终贴地面扩散（y=0.052），绝不在高塔半空悬出刺眼大光圈挡住视野！
+	_play_ring(pos, minf(range_units, 5.2), col, 0.56, 0.052)
 
 
 func _on_resonance_burst(pos: Vector2, _amplitude: float, radius: float) -> void:
-	_play_ring(pos, radius * 1.08, Color(1.0, 0.76, 0.28), 1.05)
-	_play_ring(pos, radius * 0.68, Color(1.0, 0.96, 0.82), 0.72)
-	_play_ring(pos, radius * 0.36, Color(0.68, 1.0, 0.96), 0.42)
-	_play_pillar(pos, Color(1.0, 0.90, 0.52), 0.75)
+	_play_ring(pos, minf(radius, 6.2), Color(1.0, 0.78, 0.34), 0.72, 0.054)
+	_play_pillar(pos, Color(1.0, 0.88, 0.48), 0.36)
 
 
 func _on_stood(ghost_id: int) -> void:
+	var gv: GhostView = _ghost_nodes.get(ghost_id)
+	if gv != null and is_instance_valid(gv):
+		gv.PlayStandAnim()
 	var g: SimGhost = sim.ghosts.get(ghost_id)
 	if g == null:
 		return
-	_play_ring(g.base, 1.4, Palette.ACCENT, 0.5, sim.grid.LayerY(g.layer) + 0.065)
+	_play_ring(g.base, 0.95, Palette.ACCENT, 0.32, 0.054)
 
 
 func _play_ring(pos: Vector2, range_units: float, color: Color, duration: float = 0.75, height_y: float = 0.055) -> void:
@@ -2275,3 +2843,85 @@ func _play_ring(pos: Vector2, range_units: float, color: Color, duration: float 
 		add_child(ring)
 		_rings.append(ring)
 	ring.Play(pos, range_units, color, duration, height_y)
+
+
+# ---------------------------------------------------------------------------
+# 3D 浮动赏金文字池（最多 24 个 Label3D）+ 成长事件庆典表现
+# ---------------------------------------------------------------------------
+
+func _spawn_float_text(world_pos: Vector3, text: String, color: Color, font_size: int = 44, dur: float = 1.15, rise: float = 1.35) -> void:
+	var slot: Dictionary = {}
+	for item in _float_texts:
+		if float(item["life"]) <= 0.0:
+			slot = item
+			break
+	if slot.is_empty():
+		if _float_texts.size() >= 24:
+			slot = _float_texts[0]
+		else:
+			var lbl := Label3D.new()
+			lbl.pixel_size = 0.0068
+			lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			lbl.outline_modulate = Color(0.03, 0.02, 0.05, 0.98)
+			lbl.outline_size = 11
+			lbl.no_depth_test = true
+			add_child(lbl)
+			slot = {"node": lbl, "life": 0.0, "dur": dur, "rise": rise, "col": color}
+			_float_texts.append(slot)
+	var node: Label3D = slot["node"]
+	node.text = text
+	node.font_size = font_size
+	node.position = world_pos
+	node.scale = Vector3.ONE * 1.18
+	node.modulate = color
+	node.visible = true
+	slot["life"] = dur
+	slot["dur"] = dur
+	slot["rise"] = rise
+	slot["col"] = color
+
+
+func _update_float_texts(dt: float) -> void:
+	for item in _float_texts:
+		var life := float(item["life"])
+		if life <= 0.0:
+			continue
+		life -= dt
+		item["life"] = life
+		var node: Label3D = item["node"]
+		if life <= 0.0:
+			node.visible = false
+			continue
+		var dur := maxf(0.01, float(item["dur"]))
+		var t := clampf(1.0 - life / dur, 0.0, 1.0)
+		node.position.y += float(item["rise"]) * dt * (1.15 - t * 0.65)
+		var sc := 1.0 + 0.20 * maxf(0.0, 1.0 - t * 4.5)
+		node.scale = Vector3.ONE * sc
+		var c: Color = item["col"]
+		node.modulate = Color(c.r, c.g, c.b, clampf(1.0 - pow(t, 1.8), 0.0, 1.0))
+
+
+func _on_bounty_earned(_enemy_id: int, pos: Vector2, amount: int, is_boss: bool) -> void:
+	if is_boss:
+		_spawn_float_text(Vector3(pos.x, 1.85, pos.y), "+%d ★ 魅王赏金!" % amount, Color(1.0, 0.92, 0.45), 62, 1.85, 1.55)
+		_play_ring(pos, 2.8, Color(1.0, 0.88, 0.36), 0.65, 0.055)
+		_play_pillar(pos, Color(1.0, 0.86, 0.38), 0.42)
+	else:
+		_spawn_float_text(Vector3(pos.x, 1.25, pos.y), "+%d 魂" % amount, Palette.WARN, 44, 1.15, 1.25)
+
+
+func _on_layers_expanded() -> void:
+	if sim == null:
+		return
+	var max_l := maxi(1, sim.grid.max_layers - 1)
+	for l in range(1, mini(max_l + 1, 13)):
+		var ly := sim.grid.LayerY(l) + 0.08
+		_play_ring(Vector2.ZERO, 3.8 + float(l) * 0.45, _layer_grid_color(l), 0.75 + float(l) * 0.06, ly)
+	_play_pillar(Vector2.ZERO, Palette.WARN, 0.90)
+	if _layer_grid_mat != null and _active_layer > 0:
+		_layer_grid_mat.set_shader_parameter("line_color", _layer_grid_color(_active_layer))
+
+
+func _on_upgrade_purchased() -> void:
+	_play_ring(Vector2.ZERO, 3.6, Palette.MECH.lightened(0.18), 0.72, 0.10)
+	_play_ring(Vector2.ZERO, 2.2, Palette.WARN, 0.48, 0.14)

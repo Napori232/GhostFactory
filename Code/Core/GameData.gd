@@ -84,6 +84,23 @@ static func Modifiers() -> Array:
 	return d.get("modifiers", [])
 
 
+## 增量模式升级项定义。
+static func Upgrades() -> Array:
+	var path := ROOT + "upgrades.json"
+	if not FileAccess.file_exists(path):
+		return []
+	var d := LoadJson(path)
+	return d.get("upgrades", [])
+
+
+## 按 id 取一条升级项；没有返回空字典。
+static func Upgrade(id: String) -> Dictionary:
+	for u in Upgrades():
+		if u is Dictionary and String(u.get("id", "")) == id:
+			return u
+	return {}
+
+
 ## 按 id 取一条夜规；没有返回空字典。
 static func Modifier(id: String) -> Dictionary:
 	for m in Modifiers():
@@ -230,6 +247,24 @@ static func Validate() -> Dictionary:
 	for level_id in LevelIds():
 		_validate_level(String(level_id), errors)
 
+	var upgs := Upgrades()
+	if upgs.is_empty():
+		errors.append("upgrades.json 缺失或没有 upgrades")
+	for u in upgs:
+		if not (u is Dictionary):
+			errors.append("upgrades.json 里有非对象条目")
+			continue
+		var uid := String(u.get("id", ""))
+		if uid.is_empty():
+			errors.append("升级项缺少 id")
+		for key in ["name", "base_cost", "cost_mult", "max_level"]:
+			if not u.has(key):
+				errors.append("upgrades/%s 缺少字段: %s" % [uid, key])
+		if u.has("cost_mult") and float(u["cost_mult"]) <= 0.0:
+			errors.append("upgrades/%s 的 cost_mult 必须大于 0" % uid)
+		if u.has("max_level") and int(u["max_level"]) <= 0:
+			errors.append("upgrades/%s 的 max_level 必须大于 0" % uid)
+
 	var mods := Modifiers()
 	if mods.is_empty():
 		errors.append("modifiers.json 缺失或没有夜规")
@@ -308,6 +343,37 @@ static func _validate_level(level_id: String, errors: Array) -> void:
 		var uid := String(unlock)
 		if not Exists(uid):
 			errors.append(path + " 的 unlocks 引用了不存在的定义: " + uid)
+	var tier_unlocks: Variant = level.get("tier_unlocks", {})
+	if tier_unlocks is Dictionary:
+		for tkey in tier_unlocks.keys():
+			var tlist: Variant = tier_unlocks[tkey]
+			if tlist is Array:
+				for raw_id in tlist:
+					var tid := String(raw_id)
+					if not Exists(tid):
+						errors.append(path + " 的 tier_unlocks[%s] 引用了不存在的定义: %s" % [str(tkey), tid])
+	var kill_unlocks: Variant = level.get("kill_unlocks", {})
+	if kill_unlocks is Dictionary:
+		for kkey in kill_unlocks.keys():
+			if not String(kkey).is_valid_int():
+				errors.append(path + " 的 kill_unlocks 阈值键必须是整数: %s" % str(kkey))
+			var klist: Variant = kill_unlocks[kkey]
+			if klist is Array:
+				for raw_id in klist:
+					var kid := String(raw_id)
+					if not Exists(kid):
+						errors.append(path + " 的 kill_unlocks[%s] 引用了不存在的定义: %s" % [str(kkey), kid])
+	var upgrade_unlocks: Variant = level.get("upgrade_unlocks", {})
+	if upgrade_unlocks is Dictionary:
+		for ukey in upgrade_unlocks.keys():
+			if Upgrade(String(ukey)).is_empty():
+				errors.append(path + " 的 upgrade_unlocks 引用了不存在的升级项: %s" % str(ukey))
+			var ulist: Variant = upgrade_unlocks[ukey]
+			if ulist is Array:
+				for raw_id in ulist:
+					var uid2 := String(raw_id)
+					if not Exists(uid2):
+						errors.append(path + " 的 upgrade_unlocks[%s] 引用了不存在的定义: %s" % [str(ukey), uid2])
 	for reward in level.get("rewards", []):
 		if reward is Dictionary and reward.has("unlock"):
 			var rid := String(reward["unlock"])

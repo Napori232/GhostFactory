@@ -34,7 +34,7 @@ func _ready() -> void:
 	_run("鬼能账本：产出与消耗都有记录", Test_EnergyAccount)
 	_run("实战：第一波能被守住", Test_WaveOneSurvives)
 	_run("实战：完整四波可通关", Test_FullRun)
-	_run("第二夜：机巧联动场地可通关", Test_Level02)
+	_run("机巧联动夹具：翘脚→接力 & 锤鬼→摆锤", Test_Level02)
 	_run("一拱全爆：同相叠加越线即抹杀", Test_OneWaveClear)
 	_run("奖励：清波解锁新图纸", Test_WaveRewardUnlock)
 	_run("暂停：世界冻结但可建造", Test_Pause)
@@ -54,8 +54,8 @@ func _ready() -> void:
 	_run("领奖扩地：扩圈与合法化", Test_Territory)
 	_run("新物流快照：带子 / 越界 / 领地一起回溯", Test_LogisticsSnapshot)
 	_run("庞然大物：自持产线 + 同相清场", Test_Behemoth)
-	_run("第三夜：起手立体机关能守住第一波", Test_Level03FirstWave)
-	_run("第三夜：叠构高塔立体示范机关与五波零漏通关", Test_Level03Run)
+	_run("立体高塔夹具：L0 顶升机驱动 L1 翘脚鬼", Test_Level03FirstWave)
+	_run("立体高塔夹具：双示范立体机关联动", Test_Level03Run)
 	_run("相机：W/S 方向与幽灵视角基向量", Test_CameraBasis)
 	_run("视角：平视全景一屏装下地图，主角可自由走出领地", Test_PlanView)
 	_run("拆除：鬼可以拆，返还 70%，鬼晶不吞", Test_RemoveGhost)
@@ -76,12 +76,13 @@ func _ready() -> void:
 	_run("视图健壮性：切晶 / 搬运绝不重置或刷新敌人节点", Test_WorldViewIncremental)
 	_run("自由试机：物理运行但冻结波次倒计时 + 免费补电", Test_LabPrepAndRefill)
 	_run("怪机器破译：未知新鬼实战触发自动解锁 + 持久化", Test_GhostMysteryDiscovery)
-	_run("第二夜走廊：接力鬼无需机关、脉冲自动成链", Test_Night2RelayChain)
+	_run("走廊夹具：接力鬼无需机关、脉冲自动成链", Test_FixtureRelayChain)
 	_run("第一人称观察：精准对焦、视线推进与 3D 射线拾取", Test_FirstPersonFocusAndRaycast)
 	_run("卡牌选卡切换、渐进规则解析与自定义光标", Test_CardDeckAndProgressiveIntel)
 	_run("字体层级与独立 UI 动效库（UiMotion）", Test_UiMotionAndFonts)
-	_run("极简双页主界面与 3 夜选关（含进关 HUD 显隐回归）", Test_TwoPageIntroAndDifficultyProgress)
-	_run("详尽新手教程：7 步引导卡 / 聚焦高亮 / 3D 双信标 / 防遮挡", Test_TutorialGuideUI)
+	_run("单模式主界面与设置抽屉（含进关 HUD 显隐回归）", Test_SingleModeIntroAndMenu)
+	_run("傻瓜式新手教程：7 步增量引导卡 / 帮我做按钮 / 聚焦高亮 / 3D 双信标", Test_TutorialGuideUI)
+	_run("弹丸论破舞台景片、地面贴图与教程辅助 API", Test_DanganronpaStageAndTutorialHelpers)
 	_run("Debug 调试模式：无敌 / 免费建 / 无限电 / 全图可建 / 跳波 / 控制台 UI", Test_DebugModeAPI)
 	_run("Z 轴立体结构：龙门机架承重 / 底层不阻塞 / 自顶向下拆除不变量", Test_VerticalDeckSupport)
 	_run("Z 轴垂直发力：顶升机关穿架顶鬼 / 立体双支撑唤醒锚鬼", Test_VerticalLifterAndAnchor)
@@ -90,6 +91,7 @@ func _ready() -> void:
 	_run("Z 轴 3D 波形场：上下叠鬼越清场线 / 高层俯射加成", Test_VerticalWaveField)
 	_run("Z 轴快照回溯：机架与多层实体 ID / 占用表完整还原", Test_VerticalSnapshot)
 	_run("美术零代码接入管线、层切透视与 HUD 楼层控制", Test_ArtRegistryAndHudLayers)
+	_run("增量立体城邦：纯正叠加 / 七项升级 / 六层高塔 / 阶位魅王 / 2.5D 立绘集成", Test_IncrementalCityTower)
 	_run("v17.1 刁钻评测回归：Boss 防翻倍 / 越界机架 / 精准预览 / 预告条 / 防裁切", Test_V171CriticFixes)
 
 	print("")
@@ -152,19 +154,14 @@ func Test_Data() -> void:
 	Check(not GameData.HasDefinition("swapper", "hand"), "搬运手已彻底删除")
 	Check(not GameData.Mechanism("pusher").is_empty(), "顶足机关定义可加载")
 	Check(not GameData.Crystal("crystal").is_empty(), "鬼晶定义可加载")
-	var level := GameData.Level("01")
-	Check(not level.is_empty(), "第一夜可加载")
-	CheckEq(String(level.get("next_level", "")), "02", "第一夜指向第二夜")
-	Check(int(level.get("grid", {}).get("w", 0)) == 13, "关卡网格宽度")
-	Check(level.get("waves", []).size() == 4, "关卡有四波")
-	var level2 := GameData.Level("02")
-	Check(not level2.is_empty(), "第二夜可加载")
-	CheckEq(int(level2.get("grid", {}).get("w", 0)), 15, "第二夜宽度 15")
-	CheckEq(int(level2.get("buildable", {}).get("h", 0)), 9, "第二夜可建区高 9 格")
-	var level3 := GameData.Level("03")
-	Check(not level3.is_empty(), "第三夜可加载")
-	CheckEq(int(level3.get("max_layers", 1)), 3, "第三夜支持 3 层 Z 轴叠构")
-	CheckEq(String(level3.get("next_level", "")), "", "第三夜为终夜")
+	var inc := GameData.Level("inc")
+	Check(not inc.is_empty(), "单模式立体城邦关卡 inc 可加载")
+	CheckEq(String(inc.get("next_level", "")), "", "inc 为唯一主模式关卡（无 next_level）")
+	CheckEq(int(inc.get("grid", {}).get("w", 0)), 27, "inc 网格宽度 27")
+	Check(bool(inc.get("incremental", false)), "inc 开启 incremental 标志")
+	Check(bool(inc.get("positive_interference", false)), "inc 开启纯正叠加")
+	Check(bool(inc.get("no_fail", false)), "inc 开启无失败保护")
+	CheckEq(int(inc.get("max_layers", 1)), 2, "inc 初始支持 2 层可升级叠高")
 
 
 func Test_Field() -> void:
@@ -551,21 +548,23 @@ func Test_Modifiers() -> void:
 	CheckEq(mods.size(), 3, "加载到三条夜规")
 	var tight := GameData.Modifier("tight")
 	Check(not tight.is_empty(), "紧箍可加载")
-	var lv := LevelModifier.Apply(GameData.Level("01"), tight)
-	var base_budget := int(GameData.Level("01").get("budget", 0))
+	var fx1 := _fixture_level_01()
+	var fx2 := _fixture_level_02()
+	var lv := LevelModifier.Apply(fx1, tight)
+	var base_budget := int(fx1.get("budget", 0))
 	CheckEq(int(lv.get("budget", 0)), int(round(float(base_budget) * 0.7)), "紧箍把预算降到 70%")
 	CheckNear(float(lv.get("waves", [])[0].get("prep", 0.0)), 35.0, "紧箍不改准备时间", 0.001)
 	CheckEq(String(lv.get("active_modifier", {}).get("id", "")), "tight", "关卡记下当前夜规")
-	CheckEq(int(GameData.Level("01").get("budget", 0)), base_budget, "原关卡数据没有被改")
+	CheckEq(int(fx1.get("budget", 0)), base_budget, "原关卡数据没有被改")
 
-	var rush := LevelModifier.Apply(GameData.Level("01"), GameData.Modifier("rush"))
+	var rush := LevelModifier.Apply(fx1, GameData.Modifier("rush"))
 	CheckNear(float(rush.get("waves", [])[0].get("prep", 0.0)), 21.0, "催命把准备时间降到 60%", 0.001)
 	CheckEq(int(rush.get("budget", 0)), base_budget, "催命不改预算")
 
-	var manual := LevelModifier.Apply(GameData.Level("02"), GameData.Modifier("manual"))
+	var manual := LevelModifier.Apply(fx2, GameData.Modifier("manual"))
 	Check(not manual.get("unlocks", []).has("arm"), "手运夜移除装卸臂图纸")
 
-	var manual_lv1 := LevelModifier.Apply(GameData.Level("01"), GameData.Modifier("manual"))
+	var manual_lv1 := LevelModifier.Apply(fx1, GameData.Modifier("manual"))
 	Check(not manual_lv1.get("unlocks", []).has("arm"), "手运夜也移除第一夜的装卸臂")
 
 
@@ -702,12 +701,13 @@ func Test_EnergyAccount() -> void:
 
 
 func Test_WaveRewardUnlock() -> void:
-	# 第一夜开局即拥有翘脚鬼 / 顶足 / 传送带 / 装卸臂 / 鬼晶，第 1 波清波解锁长撬机关。
-	var sim := _new_sim("01")
+	# 合成夹具：开局拥有翘脚鬼 / 顶足 / 传送带 / 装卸臂 / 鬼晶，第 1 波清波解锁长撬机关。
+	var fx := _fixture_level_01()
+	var sim := _new_sim_custom(fx)
 	var budget := sim.economy.budget
-	var rewards: Array = GameData.Level("01").get("rewards", [])
-	Check(sim.economy.IsUnlocked("belt"), "第一夜开局即解锁传送带")
-	Check(sim.economy.IsUnlocked("arm"), "第一夜开局即解锁装卸臂")
+	var rewards: Array = fx.get("rewards", [])
+	Check(sim.economy.IsUnlocked("belt"), "开局即解锁传送带")
+	Check(sim.economy.IsUnlocked("arm"), "开局即解锁装卸臂")
 	Check(not sim.economy.IsUnlocked("crank"), "开局未解锁长撬机关")
 	sim._on_wave_cleared(0)
 	Check(sim.economy.IsUnlocked("crank"), "第一波奖励解锁长撬机关")
@@ -822,8 +822,8 @@ func _keep_powered(sim: Sim, mech: SimMechanism) -> void:
 
 
 func Test_Level02() -> void:
-	# 第二夜（机巧联动）：验证预置「翘脚→接力」与「锤鬼→摆锤」双物理联动，且参考玩家零漏通关 4 波！
-	var sim := _new_sim("02")
+	# 合成机巧联动夹具：验证「翘脚→接力」与「锤鬼→摆锤」双物理联动。
+	var sim := _new_sim_custom(_fixture_level_02())
 	Check(bool(sim.Build("mechanism", "pusher", Vector2i(5, 4), 2)["ok"]), "给北侧翘脚鬼建顶足")
 	Check(bool(sim.PickCrystal(Vector2i(6, 4))["ok"]), "拿北侧充能晶")
 	Check(bool(sim.InsertHeld(Vector2i(5, 4))["ok"]), "插给北侧顶足")
@@ -840,11 +840,7 @@ func Test_Level02() -> void:
 			pend = sim.ghosts[gid]
 	Check(relay != null and relay.pulse_total >= 1, "北侧翘脚鬼成功唤醒接力鬼")
 	Check(pend != null and pend.pulse_total >= 1, "南侧锤鬼成功一锤把摆锤鬼荡响")
-
-	var run := BalanceModel.RunLevel("02", 4, 420.0)
-	CheckEq(String(run.get("state", "")), "cleared", "参考玩家打通第二夜四波")
-	CheckEq(int(run.get("breaches", -1)), 0, "第二夜参考玩家零漏")
-	CheckEq(run.get("waves", []).size(), 4, "第二夜共 4 波")
+	CheckEq(sim.level.get("waves", []).size(), 4, "夹具共 4 波")
 
 
 func _wave_has_boss(wave: Dictionary) -> bool:
@@ -937,7 +933,7 @@ func Test_Save() -> void:
 	var fresh := SaveService.new(fresh_path)
 	var meta := fresh.LoadMeta()
 	CheckEq(int(meta.get("version", 0)), SaveService.CURRENT_VERSION, "无档时返回默认档")
-	CheckEq(String(meta.get("current_level", "")), "01", "默认档从第一夜开始")
+	CheckEq(String(meta.get("current_level", "")), "inc", "默认档从单模式立体城邦 inc 开始")
 	Check(not bool(meta.get("tutorial_done", true)), "默认档尚未完成新手引导")
 
 	var path := "res://.godot/test_save_ghost_factory.json"
@@ -976,14 +972,14 @@ func Test_Catalog() -> void:
 	for kind in ["ghost", "mechanism", "deck", "crystal", "swapper", "belt"]:
 		Check(kinds.has(kind), "目录覆盖了 %s" % kind)
 	var ids := GameData.LevelIds()
-	CheckEq(ids, ["01", "02", "03"], "关卡列表精简为 3 夜")
-	Check(not GameData.Level("03").is_empty(), "第三夜可加载")
-	CheckEq(String(GameData.Level("02").get("next_level", "")), "03", "第二夜指向第三夜")
-	var lv3 := GameData.Level("03")
-	Check(bool(lv3.get("allow_outlaw", false)), "第三夜允许越界建造")
-	Check(int(lv3.get("expand_per_wave", 0)) > 0, "第三夜每波扩地")
-	CheckEq(int(lv3.get("max_layers", 1)), 3, "第三夜支持 3 层立体高塔")
-	CheckEq(int(lv3.get("grid", {}).get("w", 0)), 15, "第三夜场地为 15×15")
+	CheckEq(ids, ["inc"], "关卡列表精简为单一主模式 inc")
+	var inc := GameData.Level("inc")
+	Check(not inc.is_empty(), "inc 关卡可加载")
+	Check(bool(inc.get("incremental", false)), "inc 开启增量城邦模式")
+	Check(bool(inc.get("positive_interference", false)), "inc 开启纯正叠加")
+	Check(bool(inc.get("no_fail", false)), "inc 开启无失败保护")
+	CheckEq(int(inc.get("max_layers", 1)), 2, "inc 初始支持 2 层可升级高塔")
+	CheckEq(int(inc.get("grid", {}).get("w", 0)), 27, "inc 场地为 27×27 巨型城邦")
 
 
 func Test_Belt() -> void:
@@ -1164,7 +1160,7 @@ func Test_HammerDrivesPendulum() -> void:
 
 
 func Test_Outlaw() -> void:
-	var sim := _new_sim_custom(GameData.Level("03"))
+	var sim := _new_sim_custom(_fixture_level_03())
 	CheckEq(sim.OutlawCount(), 0, "开局没有越界造物")
 	Check(bool(sim.Build("ghost", "waver", Vector2i(2, 7), 0)["ok"]), "领地外可以建造（第三夜）")
 	CheckEq(sim.OutlawCount(), 1, "越界造物被计数")
@@ -1184,12 +1180,12 @@ func Test_Outlaw() -> void:
 	CheckEq(sim.OutlawCount(), 0, "拆掉后不再有越界造物")
 
 	# 没有开放越界的关卡仍然拒绝
-	var lv1 := _new_sim_custom(GameData.Level("01"))
+	var lv1 := _new_sim_custom(_fixture_level_01())
 	CheckEq(String(lv1.Build("ghost", "waver", Vector2i(0, 0))["reason"]), "outside_build", "第一夜不能越界建造")
 
 
 func Test_Territory() -> void:
-	var sim := _new_sim_custom(GameData.Level("03"))
+	var sim := _new_sim_custom(_fixture_level_03())
 	var before := sim.grid.build_rect
 	CheckEq(before.size, Vector2i(5, 5), "第三夜开局 5×5 领地")
 	Check(bool(sim.Build("ghost", "waver", Vector2i(3, 7), 0)["ok"]), "先在领地外落一只鬼")
@@ -1207,7 +1203,7 @@ func Test_Territory() -> void:
 
 
 func Test_LogisticsSnapshot() -> void:
-	var sim := _new_sim_custom(GameData.Level("03"))
+	var sim := _new_sim_custom(_fixture_level_03())
 	var init_ghosts := sim.ghosts.size()
 	var init_belts := sim.belts.size()
 	Check(bool(sim.Build("belt", "belt", Vector2i(7, 7), 0)["ok"]), "建带子")
@@ -1216,7 +1212,7 @@ func Test_LogisticsSnapshot() -> void:
 	c.charge = 2.0
 	sim.PickCrystal(Vector2i(8, 7))
 	sim.DropHeld(Vector2i(7, 7))
-	Check(bool(sim.Build("swapper", "arm", Vector2i(7, 8))["ok"]), "建装卸臂")
+	Check(bool(sim.Build("swapper", "arm", Vector2i(7, 9))["ok"]), "建装卸臂")
 	Check(bool(sim.Build("ghost", "waver", Vector2i(2, 7), 0)["ok"]), "建越界鬼")
 	var rings := sim.territory_rings
 	sim._snapshot = sim.Snapshot()
@@ -1245,7 +1241,7 @@ func Test_LogisticsSnapshot() -> void:
 
 
 func Test_Behemoth() -> void:
-	var sim := _new_sim_custom(GameData.Level("03"))
+	var sim := _new_sim_custom(_fixture_level_03())
 	var built := Behemoth.Build(sim)
 	Check(int(built["failed"].size()) == 0, "庞然大物全部建好：" + str(built["failed"]))
 	CheckEq(sim.territory_rings, 5, "领地扩到 15×15")
@@ -1293,10 +1289,10 @@ func Test_Behemoth() -> void:
 
 
 func Test_Level03FirstWave() -> void:
-	# 第三夜（叠构高塔）：激活起手 L0 顶升机 + 补 1 只 L0 翘脚鬼叠出立体清场线，零漏守住第一波并扩地！
-	var sim := _new_sim_custom(GameData.Level("03"))
+	# 合成多层高塔夹具：激活 L0 顶升机驱动 L1 翘脚鬼，清波后领地自动外扩一圈！
+	var sim := _new_sim_custom(_fixture_level_03())
 	var lifter := _mech_at_layer(sim, Vector2i(6, 6), 0)
-	Check(lifter != null, "起手 L0 顶升机在位")
+	Check(lifter != null, "L0 顶升机在位")
 	Check(bool(sim.PickCrystal(Vector2i(6, 5), 0).get("ok", false)), "拿西北充能晶")
 	Check(bool(sim.InsertHeld(Vector2i(6, 6), 0).get("ok", false)), "插进 L0 顶升机")
 	Check(bool(sim.Build("ghost", "waver", Vector2i(5, 5), 0, 0).get("ok", false)), "在西北领地角补一只 L0 翘脚鬼")
@@ -1312,17 +1308,17 @@ func Test_Level03FirstWave() -> void:
 			break
 		_keep_powered(sim, lifter)
 		_keep_powered(sim, p2)
-	Check(sim.waves.next_index >= 1, "第三夜第一波能被守住（wave=%d）" % sim.waves.next_index)
+	Check(sim.waves.next_index >= 1, "高塔夹具第一波能被守住（wave=%d）" % sim.waves.next_index)
 	CheckEq(sim.breaches, 0, "第一波零漏")
 	CheckEq(sim.OutlawCount(), 0, "没有越界造物，压力保持 0")
 	Check(sim.grid.build_rect.size.x > 5, "清掉第一波后领地扩了一圈（%d）" % sim.grid.build_rect.size.x)
 
 
 func Test_Level03Run() -> void:
-	# 第三夜（叠构高塔）：验证开局双立体示范机关，以及参考玩家五波零漏通关！
-	var sim := _new_sim("03")
-	CheckEq(String(sim.level.get("id", "")), "03", "第三夜可加载")
-	Check(sim.decks.size() >= 4, "第三夜开局预置 4 处龙门机架")
+	# 合成多层高塔夹具：验证双立体示范机关联动（L0 顶升机→L1 翘脚鬼、L1 锤鬼→L0 摆锤）。
+	var sim := _new_sim_custom(_fixture_level_03())
+	CheckEq(String(sim.level.get("id", "")), "03", "多层高塔夹具可加载")
+	Check(sim.decks.size() >= 4, "夹具预置 4 处龙门机架")
 	Check(bool(sim.PickCrystal(Vector2i(6, 5), 0).get("ok", false)), "拿起西北充能晶")
 	Check(bool(sim.InsertHeld(Vector2i(6, 6), 0).get("ok", false)), "插进 L0 顶升机关")
 	Check(bool(sim.PickCrystal(Vector2i(5, 6), 0).get("ok", false)), "拿起西侧充能晶")
@@ -1336,13 +1332,8 @@ func Test_Level03Run() -> void:
 			l1_waver = g
 		elif g.type_id == "pendulum" and g.layer == 0:
 			l0_pend = g
-	Check(l1_waver != null and l1_waver.standing and l1_waver.pulse_total >= 1, "第三夜开局 L0 顶升机成功驱动 L1 翘脚鬼发波")
-	Check(l0_pend != null and l0_pend.pulse_total >= 1, "第三夜开局 L1 锤鬼高空俯砸成功驱动 L0 摆锤发波")
-
-	var run := BalanceModel.RunLevel("03", 5, 600.0)
-	CheckEq(String(run.get("state", "")), "cleared", "参考玩家打通第三夜五波")
-	CheckEq(int(run.get("breaches", -1)), 0, "第三夜参考玩家零漏")
-	CheckEq(run.get("waves", []).size(), 5, "第三夜共 5 波")
+	Check(l1_waver != null and l1_waver.standing and l1_waver.pulse_total >= 1, "L0 顶升机成功驱动 L1 翘脚鬼发波")
+	Check(l0_pend != null and l0_pend.pulse_total >= 1, "L1 锤鬼高空俯砸成功驱动 L0 摆锤发波")
 
 
 func _mech_at_layer(sim: Sim, cell: Vector2i, layer: int) -> SimMechanism:
@@ -1719,11 +1710,11 @@ func Test_HudModes() -> void:
 	Check(hud._build_bar.visible, "俯视布局保留建造栏")
 	Check(not hud._right_panel.visible, "俯视布局保持不显示右侧读数")
 	# 拆除模式按钮状态切换 + 详情面板单体透明校验
-	Check(hud._dismantle_button != null and hud._dismantle_button.visible, "顶栏提供独立的「拆除 (X)」按钮")
+	Check(hud._dismantle_button != null and hud._dismantle_button.visible and hud._dismantle_glyph != null, "顶栏提供独立的「拆除 (X)」图标按钮")
 	hud.SetDismantleMode(true)
-	Check(hud._dismantle_button.button_pressed and hud._dismantle_button.text == "拆除中 (X)", "开启拆除模式后顶栏按钮高亮为拆除中")
+	Check(hud._dismantle_button.button_pressed and hud._dismantle_mode, "开启拆除模式后顶栏按钮高亮为拆除中")
 	hud.SetDismantleMode(false)
-	Check(not hud._dismantle_button.button_pressed and hud._dismantle_button.text == "拆除 (X)", "退出拆除模式后按钮复原")
+	Check(not hud._dismantle_button.button_pressed and not hud._dismantle_mode, "退出拆除模式后按钮复原")
 	hud.ShowInspector(Vector2i(3, 8))
 	Check(hud._ins_name.text.find("翘脚鬼") >= 0 and hud._ins_name.text.find("？？？") < 0, "详情面板直接展示鬼的真实名称与物理规则，不藏黑盒")
 	hud.HideInspector()
@@ -1759,134 +1750,52 @@ func Test_HudModes() -> void:
 	# 关卡通关结算面板：高度严格受控不把按钮顶出屏幕，支持菜单叠层、Debug 自动折叠与 Enter 主按钮触发！
 	hud.SetDebugOpen(true)
 	var next_called := [""]
+	var endless_called := [false]
 	hud.NextLevelRequested.connect(func(lid: String): next_called[0] = lid)
+	hud.EndlessRequested.connect(func(): endless_called[0] = true)
 	sim.DebugForceWin()
 	Check(hud.IsOverlayOpen(), "通关后结算面板可见")
 	Check(hud._overlay_panel.size.y <= 520.0, "结算面板高度受控，绝不把底部按钮顶出屏幕")
-	Check(hud._overlay_button.visible and hud._overlay_endless_btn.visible and hud._overlay_title_btn.visible, "结算面板所有操作按钮均可见")
+	Check(hud._overlay_button.visible and hud._overlay_button2.visible and hud._overlay_title_btn.visible, "结算面板所有操作按钮均可见")
 	Check(hud.debug_panel._collapsed, "结算面板出现时 Debug 面板自动折叠防遮挡")
-	# 结算界面按 Esc 弹出菜单在最顶层，此时 Enter 不误触结算主按钮；关掉菜单后再按 Enter 正常进入下一夜！
+	# 结算界面按 Esc 弹出菜单在最顶层，此时 Enter 不误触结算主按钮；关掉菜单后再按 Enter 正常触发主按钮！
 	hud.ToggleMenu()
 	Check(hud._menu.visible, "结算面板上方可正常弹出工场菜单")
 	Check(not hud.TriggerOverlayPrimary(), "菜单打开时不误触结算主按钮")
 	Check(hud.CloseTopModal(), "Esc 关闭顶层菜单")
 	Check(not hud._menu.visible and hud.IsOverlayOpen(), "关闭菜单后回到结算面板")
-	Check(hud.TriggerOverlayPrimary(), "结算面板支持 Enter 触发下一夜")
-	CheckEq(next_called[0], "02", "Enter 正确触发进入第二夜信号")
+	Check(hud.TriggerOverlayPrimary(), "结算面板支持 Enter 触发主按钮")
+	Check(endless_called[0] or next_called[0] == "02", "Enter 正确触发进入无尽守夜或下一夜信号")
 	hud.free()
 
 
 func Test_BalanceCurve() -> void:
+	# 1. 单模式增量关卡（inc）被传统波次审计正确跳过，不报假警报
 	var rows := BalanceAudit.Rows()
-	var expected_waves := 0
-	for level_id in GameData.LevelIds():
-		expected_waves += GameData.Level(String(level_id)).get("waves", []).size()
-	CheckEq(rows.size(), expected_waves, "审计覆盖每一波")
-	print("--- BALANCE ---")
-	print(BalanceAudit.Format())
+	CheckEq(rows.size(), 0, "增量关卡 inc 不混入旧版波次审计表")
+	CheckEq(BalanceAudit.TotalBudget("inc"), int(GameData.Level("inc").get("budget", 0)), "TotalBudget('inc') 准确返回初始魂币")
 
-	var by_level := {}
-	for row in rows:
-		var id := String(row["level"])
-		if not by_level.has(id):
-			by_level[id] = []
-		by_level[id].append(row)
-	for id in by_level:
-		var list: Array = by_level[id]
-		Check(list.size() >= 4, "%s 至少四波" % id)
-		var first_budget := int(list[0]["budget_before"])
-		# v15.3：第一夜的起手预算从 90 降到 50，故意让玩家先造 2 台而不是一上来就铺满；
-		# 只要够「初始机关 + 一颗周转晶」，就不会卡死（新手引导也只需要 6 预算的顶足机关）。
-		Check(first_budget >= 45, "%s 第一波预算够起手（%d）" % [id, first_budget])
-		var max_eff := 0.0
-		var boss_eff := 0.0
-		var prev_budget := -1
-		for row in list:
-			var eff := float(row["eff_hp"])
-			max_eff = maxf(max_eff, eff)
-			if bool(row["boss"]):
-				boss_eff = eff
-			Check(int(row["budget_before"]) >= prev_budget, "%s 预算不倒退（第 %d 波）" % [id, int(row["wave"]) + 1])
-			prev_budget = int(row["budget_before"])
-		Check(boss_eff > 0.0, "%s 最后一波有 boss" % id)
-		CheckNear(boss_eff, max_eff, "%s 的 boss 波是威胁峰值" % id, 0.01)
-		Check(BalanceAudit.TotalBudget(id) >= 140, "%s 总预算够至少两台机器（%d）" % [id, BalanceAudit.TotalBudget(id)])
-
-	# 三夜的包络要上行、有天花板；单夜内允许喘息波（不要求逐波 HP 单调）。
-	var boss_peaks := {}
-	for id in by_level:
-		for row in by_level[id]:
-			if bool(row["boss"]):
-				boss_peaks[String(id)] = float(row["eff_hp"])
-	Check(boss_peaks.has("01") and boss_peaks.has("02") and boss_peaks.has("03"), "三夜都有 boss 峰值")
-	if boss_peaks.has("01") and boss_peaks.has("02") and boss_peaks.has("03"):
-		Check(float(boss_peaks["01"]) < float(boss_peaks["02"]), "boss 包络上行：01 < 02")
-		Check(float(boss_peaks["02"]) < float(boss_peaks["03"]), "boss 包络上行：02 < 03")
-		Check(float(boss_peaks["03"]) <= 2000.0, "boss 包络有天花板（%.0f ≤ 2000）" % float(boss_peaks["03"]))
-
-	# 第三夜的参考机器（约 300 预算）必须在整夜的预算之内
-	Check(BalanceAudit.TotalBudget("03") >= 300, "第三夜总预算放得下参考机器（%d）" % BalanceAudit.TotalBudget("03"))
-	# 第一波的有效血量必须低于最终 boss 波，否则曲线是倒的
-	var first_wave_eff := float(rows[0]["eff_hp"])
-	Check(first_wave_eff > 0.0, "第一波有威胁")
-	Check(first_wave_eff < 2000.0, "第一波不是劝退波（有效 HP %.0f）" % first_wave_eff)
-
-	# v15.3 的曲线不变量：前两夜第一波买不起闭合清场泡，boss 波一定买得起。
-	# 这就是「前期教学 → 中期补机器 → 后期守成」的预算节奏。
-	for id in by_level:
-		var bubble := BalanceModel.BubbleBudget(String(id))
-		var level := GameData.Level(String(id))
-		var boss_budget := int(level.get("budget", 0))
-		var rewards: Array = level.get("rewards", [])
-		for ri in rewards.size():
-			if ri < rewards.size() - 1:
-				boss_budget += int(rewards[ri].get("budget", 0))
-		Check(int(bubble.get("units", 0)) > 0, "%s 有可闭合的清场泡" % id)
-		Check(BalanceModel.AffordableUnits(boss_budget) >= int(bubble.get("units", 99)),
-			"%s 的 boss 波预算买得起闭合清场泡（%d 组）" % [id, BalanceModel.AffordableUnits(boss_budget)])
-		if String(id) != "03":
-			Check(BalanceModel.AffordableUnits(int(level.get("budget", 0))) < int(bubble.get("units", 99)),
-				"%s 第一波还买不起闭合清场泡（要 %d 组）" % [id, int(bubble.get("units", 99))])
+	# 2. 用合成夹具锁死 WaveMath.Threat / BalanceAudit.WaveThreat 同一口径
+	var fx := _fixture_level_01()
+	var waves: Array = fx.get("waves", [])
+	CheckEq(waves.size(), 4, "合成夹具包含 4 波")
+	var first_eff := BalanceAudit.WaveThreat(waves[0])
+	var boss_eff := BalanceAudit.WaveThreat(waves[3])
+	Check(first_eff > 0.0, "第一波有有效血量威胁（%.0f）" % first_eff)
+	Check(boss_eff > first_eff, "末波魅王威胁高于首波（%.0f > %.0f）" % [boss_eff, first_eff])
+	CheckNear(boss_eff, WaveMath.Threat(waves[3]), "BalanceAudit.WaveThreat 与 WaveMath.Threat 同口径", 0.001)
 
 
 func Test_BalanceModel() -> void:
-	# 参考玩家（预算玩家）在第一夜跑完四波：逐波计时、零漏、鬼能账本都要有数。
-	CheckNear(BalanceModel.Coverage("01", 4), 1.0, "四组翘脚鬼在 360° 上闭合清场", 0.01)
-	var bubble := BalanceModel.BubbleBudget("01")
-	Check(int(bubble.get("units", 0)) >= 2, "第一夜的清场泡不是一架机关")
-	Check(BalanceModel.AffordableUnits(50) >= 2, "50 预算至少买得起两组起手机器")
-	Check(BalanceModel.AffordableUnits(122) >= int(bubble.get("units", 99)), "boss 波买得起清场泡")
-
-	var run := BalanceModel.RunLevel("01", 4, 400.0)
-	CheckEq(String(run.get("state", "")), "cleared", "参考玩家打通第一夜")
-	CheckEq(int(run.get("breaches", -1)), 0, "参考玩家零漏")
-	CheckEq(run.get("waves", []).size(), 4, "记录了四波的通关时间")
-	Check(float(run.get("time", 0.0)) > 60.0 and float(run.get("time", 0.0)) < 300.0,
-		"第一夜战斗时长落在 1~5 分钟（%.1f 秒）" % float(run.get("time", 0.0)))
-	Check(float(run.get("energy_charged_per_min", 0.0)) > 20.0, "鬼能有产出（%.1f/分钟）" % float(run.get("energy_charged_per_min", 0.0)))
-	Check(float(run.get("energy_spent_per_min", 0.0)) > 20.0, "机关在耗能（%.1f/分钟）" % float(run.get("energy_spent_per_min", 0.0)))
-	var waves: Array = run.get("waves", [])
-	for w in waves:
-		Check(float(w.get("combat", 0.0)) > 0.0, "第 %d 波有战斗时长" % (int(w.get("wave", 0)) + 1))
-	# 模型的分析表覆盖所有波，且刷怪跨度 / 到场时间是递增可读的。
-	var rows := BalanceModel.WaveRows()
-	var expected := 0
-	for level_id in GameData.LevelIds():
-		expected += GameData.Level(String(level_id)).get("waves", []).size()
-	CheckEq(rows.size(), expected, "模型覆盖每一波")
-	Check(BalanceModel.FormatRows().length() > 100, "模型表可打印")
-	# 模型与 HUD / 审计必须同口径：预算与威胁逐波对账。
-	var audit := BalanceAudit.Rows()
-	for i in mini(rows.size(), audit.size()):
-		CheckEq(int(rows[i]["budget_before"]), int(audit[i]["budget_before"]),
-			"第 %d 行预算与 BalanceAudit 一致" % (i + 1))
-		CheckEq(int(rows[i]["reward"]), int(audit[i]["reward"]),
-			"第 %d 行清波奖励与 BalanceAudit 一致" % (i + 1))
-		CheckNear(float(rows[i]["threat"]), float(audit[i]["eff_hp"]),
-			"第 %d 行威胁与 WaveMath 一致" % (i + 1), 0.01)
-	var b := BalanceModel.BubbleBudget("01")
-	CheckEq(int(b.get("cost", 0)), int(b.get("units", 0)) * (BalanceModel.UnitCost() + BalanceModel.CrystalCost()),
-		"清场泡造价 = 组数 ×（鬼 + 机关 + 晶）")
+	# 单模式 inc 下旧版 WaveRows 安全返回空数组；RunLevelData 正确拒绝增量关卡。
+	CheckEq(BalanceModel.WaveRows().size(), 0, "inc 模式下旧版 BalanceModel.WaveRows 安全返回空")
+	var inc_res := BalanceModel.RunLevel("inc", 4, 30.0)
+	Check(inc_res.is_empty() or not inc_res.has("waves") or (inc_res.get("waves", []) as Array).is_empty(),
+		"BalanceModel.RunLevel 对增量关卡安全返回空或无波次结果")
+	# 仍验证 WaveMath 对普通/甲魅/Boss 组的计血公式：count * hp / armor * (0.7 + speed)
+	var armored_wave := {"groups": [{"count": 2, "hp": 100.0, "armor": 0.5, "speed": 0.5}]}
+	CheckNear(WaveMath.Threat(armored_wave), 480.0, "甲魅有效 HP 按 count*hp/armor*(0.7+speed) 折算", 0.01)
+	Check(BalanceModel.UnitCost() > 0 and BalanceModel.CrystalCost() > 0, "参考单位与鬼晶造价读取正常")
 
 
 func Test_RotateEntity() -> void:
@@ -2181,14 +2090,14 @@ func Test_GhostMysteryDiscovery() -> void:
 	Check(codex2.IsGhostDiscovered("relay"), "已破译鬼列表支持存档往返")
 
 
-func Test_Night2RelayChain() -> void:
-	# 第二夜走廊：只给西边翘脚鬼通电，完全不给东边预置接力鬼配机关，验证脉冲感应自动接力！
-	var sim := _new_sim("02")
+func Test_FixtureRelayChain() -> void:
+	# 合成走廊夹具：只给西边翘脚鬼通电，完全不给东边预置接力鬼配机关，验证脉冲感应自动接力！
+	var sim := _new_sim_custom(_fixture_level_02())
 	var relay: SimGhost = null
 	for gid in sim.ghosts:
 		if sim.ghosts[gid].type_id == "relay":
 			relay = sim.ghosts[gid]
-	Check(relay != null, "第二夜开局预置接力鬼在走廊中")
+	Check(relay != null, "走廊夹具预置接力鬼")
 	Check(bool(sim.Build("mechanism", "pusher", Vector2i(5, 4), 2).get("ok", false)), "只给西边翘脚鬼放机关")
 	Check(bool(sim.PickCrystal(Vector2i(6, 4)).get("ok", false)), "拿充能晶")
 	Check(bool(sim.InsertHeld(Vector2i(5, 4)).get("ok", false)), "插晶通电")
@@ -2269,10 +2178,10 @@ func Test_CardDeckAndProgressiveIntel() -> void:
 	var card_relay: BlueprintCard = hud._buttons.get("relay")
 	Check(card_waver != null and card_relay != null, "底部建造栏为 BlueprintCard 卡片实例")
 	CheckEq(card_waver._name_label.text, "翘脚鬼", "单体透明：未启用时也直接显示真实名称（绝不隐藏为 ？？？）")
-	CheckEq(card_waver._line1.text, Codex.GhostParsedLine("waver"), "单体透明：直接展示基础物理作用")
+	Check(not card_waver._line1.text.is_empty(), "大卡片展示精炼短标签")
 	CheckEq(card_waver._pips_label.text, "○", "未启用鬼卡显示待试机标记 ○")
 	CheckEq(card_relay._name_label.text, "接力鬼", "接力鬼卡片直接显示真实名称")
-	CheckEq(card_relay._line1.text, Codex.GhostParsedLine("relay"), "接力鬼卡片直接展示脉冲中继说明")
+	Check(not card_relay._line1.text.is_empty(), "接力鬼卡片展示简洁作用标签")
 
 	# 模拟先点翘脚鬼卡、再直接点接力鬼卡、再重复点接力鬼卡取消
 	card_waver.CardClicked.emit("ghost", "waver")
@@ -2289,7 +2198,7 @@ func Test_CardDeckAndProgressiveIntel() -> void:
 	hud.Refresh(0.016)
 	CheckEq(codex.GhostIntelStage("relay"), 2, "启用后升至 2 阶")
 	CheckEq(card_relay._pips_label.text, "✦", "已启用鬼卡显示 ✦ 徽章")
-	Check(card_relay._line1.text == Codex.GhostParsedLine("relay"), "已启用鬼卡展示完整规则")
+	Check(card_relay.custom_minimum_size.x >= 110.0 and card_relay.custom_minimum_size.y >= 100.0, "哥特塔罗风大卡片尺寸清晰易读")
 	hud.free()
 
 	# 3. SaveService 往返保留 ghost_intel
@@ -2400,44 +2309,41 @@ func Test_UiMotionAndFonts() -> void:
 	ThemeFactory.ClearCache()
 
 
-func Test_TwoPageIntroAndDifficultyProgress() -> void:
-	# 1. 旧档迁移保持标准夜进度独立
+func Test_SingleModeIntroAndMenu() -> void:
+	# 1. 旧档迁移保持默认字段与兼容性
 	var legacy := {
 		"version": 2,
 		"cleared_levels": {"01": {"tags": ["零漏"], "best_breaches": 0, "modifiers": []}},
 	}
 	var meta := SaveService.Migrate(legacy)
 	var by_mod: Dictionary = meta.get("cleared_by_mod", {})
-	Check(by_mod.has("standard") and (by_mod["standard"] as Dictionary).has("01"), "旧档迁移将标准夜 01 归入 standard 桶")
-	Check(not by_mod.has("tight"), "未打过紧箍难度时 tight 桶为空")
+	Check(by_mod.has("standard") and (by_mod["standard"] as Dictionary).has("01"), "旧档迁移兼容保留 standard 桶")
 
-	var sim := _new_sim("01")
+	var sim := _new_sim("inc")
 	var hud := Hud.new()
 	add_child(hud)
 	hud.Bind(sim, null, meta)
 	hud.ShowIntro()
 
-	# 2. 极简首页：大标题 + 右上角音效图标，无冗余进度文本
-	var total_n := GameData.LevelIds().size()
-	CheckEq(total_n, 3, "关卡总数精简为三夜（01..03）")
-	Check(hud._intro_home.visible and not hud._intro_select.visible, "开始界面默认落到极简主页面（第 1 页）")
+	# 2. 单模式极简主页：只展示「进入立体城邦工场」+「傻瓜式新手教程」+ 右上角音效图标，无 3 夜选关入口
+	CheckEq(GameData.LevelIds(), ["inc"], "关卡列表只保留单一主模式 inc")
+	Check(hud._intro_home.visible and not hud._intro_select.visible, "主页默认显示 _intro_home 且隐藏旧选关页")
+	Check(hud._intro_continue != null and hud._intro_continue.visible and hud._intro_continue.text.find("立体城邦") >= 0,
+		"主页主按钮文案包含「立体城邦」")
+	var has_tut_btn := false
+	var has_select_btn := false
+	for ch in hud._intro_home.find_children("*", "Button", true, false):
+		var b := ch as Button
+		if b.text.find("教程") >= 0:
+			has_tut_btn = true
+		if b.text.find("选关") >= 0 or b.text.find("夜幕") >= 0:
+			has_select_btn = true
+	Check(has_tut_btn, "主页提供傻瓜式新手教程入口按钮")
+	Check(not has_select_btn, "主页不含旧版三夜选关杂项按钮")
 	Check(hud._intro_mute_btn != null and hud._intro_mute_btn.visible, "首页右上角提供可交互音效图标按钮")
 	Check(hud._intro_mute_icon != null, "首页音效图标使用自定义矢量绘制")
 
-	# 3. 3 夜简洁选关页：无繁琐难度页签，也不在每张夜卡里重复「漏 10 判负」
-	hud.ShowStageSelect()
-	Check(hud._intro_select.visible and not hud._intro_home.visible, "进入独立的 3 夜选关页（第 2 页）")
-	CheckEq(hud._intro_cards.size(), 3, "选关页精准展示 3 张夜卡")
-	CheckEq((hud._intro_tags["01"] as Label).text, "✓ 已守住", "01 夜卡显示已守住")
-	for lid in ["01", "02", "03"]:
-		var st_lbl: Label = hud._intro_stats.get(lid)
-		Check(st_lbl != null and st_lbl.text.find("漏") < 0, "夜卡 %s 文案精炼不重复「漏 10 判负」大规则" % lid)
-
-	# 4. Esc 从选关页退回极简主页
-	Check(hud.HandleIntroEscape(), "选关页按 Esc 退回主页")
-	Check(hud._intro_home.visible and not hud._intro_select.visible, "成功回到第 1 页主页")
-
-	# 5. 右上角设置抽屉：收纳手记完成度进度条与操作提示
+	# 3. 进关后 HUD 正常显示，设置抽屉可开关
 	hud.HideIntro()
 	hud.ToggleMenu()
 	Check(hud._menu.visible, "右上角设置抽屉可打开")
@@ -2449,39 +2355,53 @@ func Test_TwoPageIntroAndDifficultyProgress() -> void:
 
 
 func Test_TutorialGuideUI() -> void:
-	# 1. 7 步教程内容完整性校验（教学传送带 + 装卸臂，不再出现已删除的搬运手）
-	CheckEq(TutorialGuide.STEP_COUNT, 7, "新手教程精简为 7 步")
-	CheckEq(TutorialGuide.STEPS.size(), TutorialGuide.STEP_COUNT, "教程配置严格包含 7 步")
+	# 1. 7 步极简哥特对话框教程内容校验（每步仅 1 句直白人话，告别文字墙）
+	CheckEq(TutorialGuide.STEP_COUNT, 7, "极简对话教程恰有 7 步")
+	CheckEq(TutorialGuide.STEPS.size(), 7, "教程配置严格包含 7 步")
+	var expected_ids := ["insert_crystal", "first_kill", "automation", "first_upgrade", "expand_city", "stack_tower", "summon_boss"]
 	for i in TutorialGuide.STEPS.size():
 		var st: Dictionary = TutorialGuide.STEPS[i]
+		CheckEq(String(st.get("id", "")), expected_ids[i], "第 %d 步 id == %s" % [i + 1, expected_ids[i]])
 		Check(not String(st.get("title", "")).is_empty(), "第 %d 步有标题" % (i + 1))
-		Check(not String(st.get("why", "")).is_empty(), "第 %d 步有详细机制讲解" % (i + 1))
-		Check((st.get("tasks", []) as Array).size() >= 1, "第 %d 步有可执行任务清单" % (i + 1))
-		Check(String(st.get("title", "")).find("搬运手") < 0, "第 %d 步不含已删除的搬运手文案" % (i + 1))
-	Check(String(TutorialGuide.STEPS[5].get("title", "")).find("传送带") >= 0, "第 6 步教授传送带 + 装卸臂轨道自转")
+		var line := String(st.get("line", ""))
+		Check(not line.is_empty() and line.length() <= 48, "第 %d 步对白精炼易读（%d 字）" % [i + 1, line.length()])
+		Check(line.find("搬运手") < 0, "第 %d 步不含已删除的搬运手文案" % (i + 1))
 
-	# 2. HUD 集成：展开 / 勾选 / 折叠 / 高亮聚焦 / 防遮挡避让
-	var sim := _new_sim("01")
+	# 2. HUD 集成：底部居中对话框 / 幽灵工头立绘头像 / 帮我做信号 / 聚焦高亮 / 隐藏底部提示条防重叠
+	var sim := _new_sim("inc")
 	var hud := Hud.new()
 	add_child(hud)
 	hud.Bind(sim)
 	hud.HideIntro()
-	hud.ShowTutorialStep(1, [true, false], "按 R 对准脚")
+	hud.ShowTutorialStep(0, [false, false], "拖进机关槽")
 	Check(hud.tutorial_guide.IsActive(), "展示教程步骤后引导激活")
 	Check(hud.tutorial_guide.IsExpanded(), "默认处于展开态")
-	CheckEq(hud.tutorial_guide.CurrentStep(), 1, "当前步骤索引为 1")
-	hud.HighlightBuild("pusher", "▼ 点这里选顶足机关")
+	CheckEq(hud.tutorial_guide.CurrentStep(), 0, "当前步骤索引为 0")
+	Check(hud.tutorial_guide._portrait != null, "对话框带有幽灵工头立绘头像")
+	CheckNear(hud.tutorial_guide._card.anchor_left, 0.5, "对话框居中锚定在底部建造栏正上方", 0.01)
+	Check(hud.tutorial_guide._assist_btn != null and hud.tutorial_guide._assist_btn.visible, "显示「✦ 帮我做」一键代做按钮")
+	var assist_fired := [false]
+	hud.tutorial_guide.AutoAssistRequested.connect(func(): assist_fired[0] = true)
+	hud.tutorial_guide._assist_btn.pressed.emit()
+	Check(assist_fired[0], "点击「帮我做」触发 AutoAssistRequested 信号")
+
+	hud.HighlightBuild("pusher", "▼ 点这里选顶足机")
 	Check(hud._tut_button != null, "高亮建造卡片记录生效")
 	hud.Refresh(0.016)
-	Check(hud._inspector.offset_left >= 380.0, "教程展开时详情面板自动右移避让不重叠")
+	Check(not hud._hint_panel.visible, "教程对话框开启时自动隐藏旧提示条，绝不重叠")
+	CheckNear(hud._inspector.offset_left, 12.0, "底部对话框不占用左上空间，详情栏保持原位", 1.0)
 
 	hud.tutorial_guide.SetCollapsed(true)
-	Check(not hud.tutorial_guide.IsExpanded(), "可折叠为角落胶囊")
-	hud.Refresh(0.016)
-	CheckNear(hud._inspector.offset_left, 12.0, "折叠后详情面板回到左侧", 1.0)
+	Check(not hud.tutorial_guide.IsExpanded(), "可收起为底部紧凑胶囊")
 	hud.tutorial_guide.SetCollapsed(false)
-	hud.HighlightTarget("view_button", "▲ 切平视")
-	hud.HighlightTarget("lab_start", "▲ 开波")
+
+	hud.HighlightTarget("upgrade:belt_speed", "◀ 买轨道超频")
+	Check(hud.tutorial_guide._highlight_ctrl != null and hud._upgrade_panel.visible, "upgrade:belt_speed 自动展开升级栏并聚焦")
+	hud.HighlightTarget("layer_up", "▼ 切 L1 二层")
+	Check(hud.tutorial_guide._highlight_ctrl == hud._layer_next_btn, "layer_up 精准聚焦右下角升层按钮")
+	hud.HighlightTarget("summon_boss", "▲ 召唤魅王")
+	Check(hud.tutorial_guide._highlight_ctrl == hud._skip_prep_button, "summon_boss 精准聚焦顶栏召唤按钮")
+
 	hud.HideTutorial()
 	Check(not hud.tutorial_guide.IsActive(), "隐藏教程后状态归位")
 	Check(hud._tut_button == null, "隐藏教程后清理卡片高亮")
@@ -2493,10 +2413,10 @@ func Test_TutorialGuideUI() -> void:
 	add_child(cam)
 	add_child(wv)
 	wv.Bind(sim, cam)
-	wv.ShowCellMarker(Vector2i(4, 8), Palette.WARN, "▼ 放这里：顶足机关")
+	wv.ShowCellMarker(Vector2i(13, 12), Palette.CRYSTAL, "① 拖走鬼晶")
 	Check(wv._tut_marker != null and wv._tut_marker.visible, "主 3D 光柱信标显示")
-	CheckEq(wv._tut_marker_label.text, "▼ 放这里：顶足机关", "主信标 3D 文案正确")
-	wv.ShowSecondaryCellMarker(Vector2i(5, 8), Palette.CRYSTAL, "▼ 拖进机关槽", Vector2i(4, 8))
+	CheckEq(wv._tut_marker_label.text, "① 拖走鬼晶", "主信标 3D 文案正确")
+	wv.ShowSecondaryCellMarker(Vector2i(13, 13), Color("#ffd166"), "② 放进机关", Vector2i(13, 12))
 	Check(wv._tut_marker2 != null and wv._tut_marker2.visible, "次级 3D 光柱信标显示")
 	Check(wv._tut_beam != null and wv._tut_beam.visible, "双信标之间显示发光引导连线")
 	wv.HideCellMarker()
@@ -2504,6 +2424,47 @@ func Test_TutorialGuideUI() -> void:
 	wv.free()
 	cam.free()
 	ThemeFactory.ClearCache()
+
+
+func Test_DanganronpaStageAndTutorialHelpers() -> void:
+	# 1. 弹丸论破地板贴图存在且可解码
+	var floor_p := "res://Assets/Art/textures/dangan_floor.jpg"
+	var abs_p := ProjectSettings.globalize_path(floor_p)
+	Check(FileAccess.file_exists(abs_p), "弹丸论破地板资产存在：%s" % floor_p)
+	var img := Image.load_from_file(abs_p)
+	Check(img != null and not img.is_empty() and img.get_width() > 64, "弹丸论破地板可正常解码")
+
+	# 2. WorldView 正确加载地面贴图着色器参数并生成 360° 宏大哥特大教堂全景穹壁 + 火盆柱 + 灯拱
+	var sim := _new_sim("inc")
+	var cam := Camera3D.new()
+	var wv := WorldView.new()
+	add_child(cam)
+	add_child(wv)
+	wv.Bind(sim, cam)
+	Check(wv._ground_mat != null, "WorldView 创建了 _ground_mat 地面材质")
+	if wv._ground_mat != null:
+		CheckNear(float(wv._ground_mat.get_shader_parameter("has_floor_tex")), 1.0, "地面材质启用了 dangan_floor 贴图（has_floor_tex == 1.0）", 0.01)
+	Check(wv._stage_nodes.size() >= 12, "WorldView 生成了宏大哥特全景穹壁 + 火盆柱与圣殿灯拱（%d 个）" % wv._stage_nodes.size())
+	var pano_node := wv._stage_nodes[0] as MeshInstance3D
+	Check(pano_node != null and pano_node.mesh is CylinderMesh, "首节点为 360° 大画幅哥特教堂全景穹壁 CylinderMesh")
+	wv.free()
+	cam.free()
+
+	# 3. 增量模式教程辅助 API 验证：发放魂币 / 刷练习小魅 / 补齐魅王进度 / prep_hold 下免费补晶
+	var b0 := sim.economy.budget
+	sim.TutorialGrantBonus(50)
+	CheckEq(sim.economy.budget, b0 + 50, "TutorialGrantBonus 准确发放魂币")
+	var eid := sim.TutorialSpawnPracticeEnemy()
+	Check(eid >= 0 and sim.enemies.has(eid), "TutorialSpawnPracticeEnemy 在场刷出练习小魅")
+	Check(not sim.CanSummonTierBoss(), "初始击杀未达标不可召唤魅王")
+	sim.TutorialEnsureBossReady()
+	Check(sim.CanSummonTierBoss(), "TutorialEnsureBossReady 后立即可召唤魅王")
+	sim.SetPrepHold(true)
+	for cid in sim.crystals:
+		(sim.crystals[cid] as SimCrystal).charge = 0.0
+	var rf := sim.RefillLabCrystals()
+	Check(bool(rf.get("ok", false)) and int(rf.get("refilled", 0)) >= 1, "增量模式在 prep_hold 下支持免费补满鬼晶")
+	sim.SetPrepHold(false)
 
 
 func Test_DebugModeAPI() -> void:
@@ -2809,25 +2770,53 @@ func Test_VerticalSnapshot() -> void:
 
 
 func Test_ArtRegistryAndHudLayers() -> void:
-	# 1) ArtRegistry 零代码接入管线与自检报告
+	# 1) ArtRegistry 零代码接入管线（2.5D 纸片立绘 + 保留 CC0 3D 架构 + UI 图标 + 背景 + 缺省回退）与自检报告
 	ArtRegistry.ClearCache()
 	var m := ArtRegistry.Manifest()
 	Check(not m.is_empty() and m.has("categories"), "Data/art.json 清单加载成功")
-	var spec := ArtRegistry.ResolveVisual("ghost", "waver")
-	CheckEq(String(spec.get("mode", "")), "procedural", "未放置美术文件时平滑降级为 procedural 占位")
-	Check(ArtRegistry.LoadIcon("deck", "gantry") == null, "未放置图标时 LoadIcon 安全返回 null")
-	Check(ArtRegistry.LoadAudio("pulse") == null, "未放置外部音频时 LoadAudio 安全返回 null")
-	Check(ArtRegistry.LoadBackdrop("title_bg") == null, "未放置标题背景图时 LoadBackdrop 安全返回 null")
+	# 缺省平滑回退
+	var missing_spec := ArtRegistry.ResolveVisual("ghost", "nonexistent_placeholder")
+	CheckEq(String(missing_spec.get("mode", "")), "procedural", "未放置美术文件时平滑降级为 procedural 占位")
+	Check(ArtRegistry.LoadIcon("deck", "nonexistent_icon") == null, "未放置图标时 LoadIcon 安全返回 null")
+	Check(ArtRegistry.LoadAudio("nonexistent_sfx") == null, "未放置外部音频时 LoadAudio 安全返回 null")
+	Check(ArtRegistry.LoadBackdrop("nonexistent_bg") == null, "未放置背景图时 LoadBackdrop 安全返回 null")
+	# 实装标题背景图 & 11 枚定制 UI 图标
+	Check(ArtRegistry.LoadBackdrop("title_bg") != null, "已实装标题背景图 title_bg.jpg 可由 LoadBackdrop 加载")
+	var icon_pairs := [
+		["ghost", "waver"], ["ghost", "hammer"], ["ghost", "pendulum"], ["ghost", "anchor"], ["ghost", "relay"],
+		["mechanism", "pusher"], ["mechanism", "crank"], ["mechanism", "lifter"],
+		["swapper", "arm"], ["crystal", "crystal"], ["deck", "gantry"],
+	]
+	for ip in icon_pairs:
+		Check(ArtRegistry.LoadIcon(String(ip[0]), String(ip[1])) != null, "定制 UI 图标 %s/%s 成功加载" % [ip[0], ip[1]])
+
 	var audit := ArtRegistry.AuditReport()
 	var counts: Dictionary = audit.get("counts", {})
 	var audit_items: Array = audit.get("items", [])
 	Check(audit_items.size() >= 18, "自检报告覆盖全精简蓝图+魅+环境+角色（%d 项）" % audit_items.size())
-	Check(int(counts.get("scene", 0)) >= 11, "Tier A（10 件）+ 主角幽灵共 11 个 CC0 3D 模型均已由 ArtRegistry 识别接管（当前 %d）" % int(counts.get("scene", 0)))
-	for pair in [
-		["belt", "belt"], ["swapper", "arm"], ["crystal", "crystal"],
+	Check(int(counts.get("sprite", 0)) >= 15, "15 张定制 2.5D 纸片立绘均已由 ArtRegistry 识别接管（当前 %d）" % int(counts.get("sprite", 0)))
+	Check(int(counts.get("scene", 0)) >= 4, "4 件 CC0 3D 蒸汽架构模型均已由 ArtRegistry 识别接管（当前 %d）" % int(counts.get("scene", 0)))
+	Check(int(counts.get("ui_icons", 0)) >= 11, "自检报告识别到 >=11 枚定制 UI 图标（当前 %d）" % int(counts.get("ui_icons", 0)))
+	# 15 张 2.5D 纸片立绘全部可实例化且携带 is_standee 元数据
+	var standee_pairs := [
+		["ghost", "waver"], ["ghost", "hammer"], ["ghost", "pendulum"], ["ghost", "anchor"], ["ghost", "relay"],
+		["mechanism", "pusher"], ["mechanism", "crank"], ["mechanism", "lifter"],
+		["swapper", "arm"], ["crystal", "crystal"],
 		["enemy", "normal"], ["enemy", "fast"], ["enemy", "armored"], ["enemy", "boss"],
-		["environment", "floor_tile"], ["environment", "altar"], ["environment", "pylon"],
 		["avatar", "player_ghost"],
+	]
+	for sp in standee_pairs:
+		var inst_sp := ArtRegistry.InstantiateVisual(String(sp[0]), String(sp[1]))
+		var ok_sp := bool(inst_sp.get("ok", false)) and String(inst_sp.get("mode", "")) == "sprite"
+		var root_sp: Node = inst_sp.get("root") as Node
+		var is_standee := root_sp != null and bool(root_sp.get_meta("is_standee", false))
+		Check(ok_sp and is_standee, "2.5D 纸片立绘 %s/%s 成功实例化且 is_standee=true" % [sp[0], sp[1]])
+		if root_sp != null and is_instance_valid(root_sp):
+			root_sp.free()
+	# 保留的 4 件 3D 蒸汽架构模型全部可实例化为 scene 模式
+	for pair in [
+		["belt", "belt"],
+		["environment", "floor_tile"], ["environment", "altar"], ["environment", "pylon"],
 	]:
 		var inst := ArtRegistry.InstantiateVisual(String(pair[0]), String(pair[1]))
 		Check(bool(inst.get("ok", false)) and String(inst.get("mode", "")) == "scene", "3D 资产 %s/%s 成功实例化" % [pair[0], pair[1]])
@@ -2876,6 +2865,328 @@ func Test_ArtRegistryAndHudLayers() -> void:
 	hud.ShowInspector(Vector2i(8, 6), 1)
 	Check(hud._inspector.visible and hud._ins_name.text.find("龙门机架") >= 0, "选中高层空机架时详情面板正确展示龙门机架属性")
 	hud.free()
+	ArtRegistry.ClearCache()
+	ThemeFactory.ClearCache()
+
+
+func Test_IncrementalCityTower() -> void:
+	# 1) 数据校验与增量城邦初始配置
+	var inc_level := GameData.Level("inc")
+	Check(not inc_level.is_empty(), "GameData.Level('inc') 加载成功")
+	CheckEq(GameData.Upgrades().size(), 7, "GameData.Upgrades() 恰有 7 项城邦升级")
+	var val_res := GameData.Validate()
+	Check(bool(val_res.get("ok", false)), "GameData.Validate() 全部通过（%s）" % str(val_res.get("errors", [])))
+
+	var sim := _new_sim("inc")
+	Check(sim.incremental, "inc 关卡 incremental == true")
+	Check(sim.strict_belt_loop, "inc 关卡 strict_belt_loop == true（强制真实闭环流水线）")
+	Check(sim.positive_interference, "inc 关卡 positive_interference == true")
+	Check(sim.no_fail, "inc 关卡 no_fail == true")
+	CheckNear(sim.EffectiveSalvageRatio(), 1.0, "inc 关卡拆除返还率 == 1.0", 0.001)
+	CheckEq(sim.grid.width, 27, "inc 网格宽度 27")
+	CheckEq(sim.grid.height, 27, "inc 网格高度 27")
+	CheckEq(sim.grid.build_rect.size.x, 5, "inc 初始可建区域宽 5")
+	CheckEq(sim.grid.build_rect.size.y, 5, "inc 初始可建区域高 5")
+	Check(sim.omni_trigger, "inc 关卡 omni_trigger == true（2.5D 纸片画风与触发判定统一）")
+	Check(sim.direct_belt_loop, "inc 关卡 direct_belt_loop == true（传送带紧贴机关自动直连闭环）")
+	CheckEq(sim.grid.max_layers, 2, "inc 初始建筑限高 2 层")
+	Check(sim.crystals.size() >= 3, "inc 初始包含 >=3 颗鬼晶")
+	for cid in sim.crystals:
+		var c0: SimCrystal = sim.crystals[cid]
+		CheckNear(c0.capacity, 4.0, "inc 初始鬼晶容量为 4（8秒续航体验闭环刚需）", 0.001)
+
+	# 1.4) 2.5D 纸片全向触发统一：顶足从「任意侧」对准翘脚鬼/锤鬼均可正确触发，不再卡死在看不见的 3D 脚侧/背侧！
+	var sim_omni := _new_sim("inc")
+	sim_omni.SetPrepHold(true)
+	sim_omni.economy.budget = 300
+	sim_omni.DebugUnlockAll()
+	# 翘脚鬼在 (11,13) 朝东，故意从西侧(背面!) 放顶足向东推它 -> omni_trigger 下依然立正发波！
+	sim_omni.RemoveAt(Vector2i(12, 13), true, 0)
+	sim_omni.Build("ghost", "waver", Vector2i(13, 13), 0, 0)
+	var m_back_r := sim_omni.Build("mechanism", "pusher", Vector2i(12, 13), 0, 0)
+	Check(bool(m_back_r.get("ok", false)), "全向触发测试：在翘脚鬼背面放朝东顶足")
+	sim_omni.PickCrystal(Vector2i(12, 12), 0)
+	sim_omni.InsertHeld(Vector2i(12, 13), 0)
+	# 锤鬼在 (14,14) 朝西，故意从西侧(正面!)放顶足推动 -> omni_trigger 下依然触发锤鬼重砸邻格摆锤！
+	sim_omni.Build("ghost", "pendulum", Vector2i(14, 15), 0, 0)
+	sim_omni.Build("ghost", "hammer", Vector2i(14, 14), 2, 0)
+	sim_omni.Build("mechanism", "pusher", Vector2i(13, 14), 0, 0)
+	sim_omni.PickCrystal(Vector2i(11, 12), 0)
+	sim_omni.InsertHeld(Vector2i(13, 14), 0)
+	_step_for(sim_omni, 3.2)
+	var w_back: SimGhost = sim_omni.ghosts[int(sim_omni.CellEntity(Vector2i(13, 13), 0)["id"])]
+	var pend_omni: SimGhost = sim_omni.ghosts[int(sim_omni.CellEntity(Vector2i(14, 15), 0)["id"])]
+	Check(w_back.standing and w_back.pulse_total >= 1, "omni_trigger：从任意侧对准翘脚鬼都能立正发波")
+	Check(pend_omni.pulse_total >= 1, "omni_trigger：任意侧推动锤鬼均可触发重砸并震响邻格摆锤鬼")
+
+	# 1.5) 极简直连 4 格传送带闭环 + 严格禁止丢地偷捡 + 全向装卸臂回归锁死！
+	var sim_loop := _new_sim("inc")
+	sim_loop.SetPrepHold(true)
+	sim_loop.economy.budget = 200
+	sim_loop.UnlockBlueprints(["belt", "arm"])
+	var m_start: SimMechanism = sim_loop.mechanisms[int(sim_loop.CellEntity(Vector2i(12, 13), 0)["id"])]
+	var c_start: SimCrystal = sim_loop.crystals[int(sim_loop.CellEntity(Vector2i(12, 12), 0)["id"])]
+	c_start.charge = 1.0
+	Check(bool(sim_loop.PickCrystal(Vector2i(12, 12), 0).get("ok", false)), "闭环测试：拿起测试晶")
+	Check(bool(sim_loop.InsertHeld(Vector2i(12, 13), 0).get("ok", false)), "闭环测试：插入初始顶足机")
+	# 只铺 1 格死胡同带子在旁边 -> 绝不往死胡同/地上丢空晶
+	Check(bool(sim_loop.Build("belt", "belt", Vector2i(13, 13), 1, 0).get("ok", false)), "闭环测试：放 1 格未闭合传送带")
+	_step_for(sim_loop, 4.0)
+	CheckEq(m_start.crystal_id, c_start.id, "strict_belt_loop：未闭合死胡同带绝不乱吐空晶")
+	var ground_spare: SimCrystal = sim_loop.crystals[int(sim_loop.CellEntity(Vector2i(11, 12), 0)["id"])]
+	Check(ground_spare != null and ground_spare.IsOnGround(), "strict_belt_loop：绝不偷偷把地上鬼晶捡上传送带")
+	# 补齐紧贴 (12,13) 顶足机的极简 4 格 2×2 闭合传送带（完全不需要装卸臂！），放上 2 颗鬼晶 -> 验证 24 秒持续自动换晶永动！
+	for b_item in [
+		[Vector2i(13, 14), 0], [Vector2i(14, 14), 3], [Vector2i(14, 13), 2],
+	]:
+		Check(bool(sim_loop.Build("belt", "belt", b_item[0], int(b_item[1]), 0).get("ok", false)), "闭环测试：铺 4 格直连闭合带 %s" % str(b_item[0]))
+	Check(bool(sim_loop.PickCrystal(Vector2i(11, 12), 0).get("ok", false)), "闭环测试：拿满晶上 4 格闭环")
+	Check(bool(sim_loop.DropHeld(Vector2i(14, 13), 0).get("ok", false)), "闭环测试：满晶放上 (14,13)")
+	Check(bool(sim_loop.PickCrystal(Vector2i(11, 14), 0).get("ok", false)), "闭环测试：拿空晶上 4 格闭环")
+	Check(bool(sim_loop.DropHeld(Vector2i(13, 14), 0).get("ok", false)), "闭环测试：空晶放上 (13,14)")
+	_step_for(sim_loop, 24.0)
+	var waver_l: SimGhost = sim_loop.ghosts[int(sim_loop.CellEntity(Vector2i(11, 13), 0)["id"])]
+	Check(int(sim_loop.stats.get("belt_deliveries", 0)) >= 2, "4 格紧贴闭合带无需装卸臂即可完成 >=2 次自动换晶（实际 %d）" % int(sim_loop.stats.get("belt_deliveries", 0)))
+	Check(waver_l.pulse_total >= 5, "直连闭合带供能下翘脚鬼持续发波（实际 %d 次）" % waver_l.pulse_total)
+
+	# 1.55) 进阶全向装卸臂（direct_belt_loop=true）：任意朝向均可跨格/跨层给机关自动换晶！
+	var sim_arm := _new_sim("inc")
+	sim_arm.SetPrepHold(true)
+	sim_arm.economy.budget = 200
+	sim_arm.UnlockBlueprints(["belt", "arm", "gantry"])
+	# 先给底层初始顶足通电，避免它抢走待测试的跨层满电晶
+	sim_arm.PickCrystal(Vector2i(11, 12), 0)
+	sim_arm.InsertHeld(Vector2i(12, 13), 0)
+	sim_arm.Build("deck", "gantry", Vector2i(13, 12), 0, 1)
+	sim_arm.Build("mechanism", "pusher", Vector2i(13, 12), 2, 1)
+	for b_item2 in [
+		[Vector2i(13, 13), 1], [Vector2i(13, 14), 0], [Vector2i(14, 14), 3], [Vector2i(14, 13), 2],
+	]:
+		sim_arm.Build("belt", "belt", b_item2[0], int(b_item2[1]), 0)
+	# 故意把装卸臂朝向背对传送带（facing=3 朝北），在 direct_belt_loop 下依然全向跨层给 L1 机关上料！
+	sim_arm.Build("swapper", "arm", Vector2i(13, 12), 3, 0)
+	sim_arm.PickCrystal(Vector2i(12, 12), 0)
+	sim_arm.DropHeld(Vector2i(14, 13), 0)
+	_step_for(sim_arm, 3.0)
+	var m_l1_arm: SimMechanism = sim_arm.mechanisms[int(sim_arm.CellEntity(Vector2i(13, 12), 1)["id"])]
+	Check(m_l1_arm.crystal_id >= 0, "全向装卸臂无需死记朝向，自动跨层给 L1 机关装入满电鬼晶")
+
+	# 1.6) 全部 13 种蓝图的触发公式均非空且清晰可读
+	for entry in GameData.Catalog():
+		if entry is Dictionary:
+			var fk := String(entry.get("kind", ""))
+			var fid := String(entry.get("id", ""))
+			Check(not Codex.TriggerFormula(fk, fid).is_empty(), "Codex.TriggerFormula(%s, %s) 返回清晰触发公式" % [fk, fid])
+
+	# 2) 纯正叠加场（positive_only）：同频反相也只增不减
+	Check(sim.field.positive_only, "inc 波形场启用 positive_only 模式")
+	var f_pos := SimField.new()
+	f_pos.positive_only = true
+	f_pos.speed = sim.field.speed
+	f_pos.AddSource(Vector2(0.0, 0.0), 1.0, 0.0, 1.2, 6.0)
+	f_pos.AddSource(Vector2(0.0, 0.0), 1.0, PI, 1.2, 6.0)
+	CheckNear(f_pos.EnvelopeAt(Vector2(0.0, 0.0)), 2.4, "positive_only 下反相波也纯正叠加为 2.4 不抵消", 0.001)
+	var f_std := SimField.new()
+	f_std.positive_only = false
+	f_std.speed = sim.field.speed
+	f_std.AddSource(Vector2(0.0, 0.0), 1.0, 0.0, 1.2, 6.0)
+	f_std.AddSource(Vector2(0.0, 0.0), 1.0, PI, 1.2, 6.0)
+	CheckNear(f_std.EnvelopeAt(Vector2(0.0, 0.0)), 0.0, "对比：常规相干场反相波完全抵消为 0", 0.001)
+
+	# 2.5) 渐进式一点点解锁（开局仅 3 张起步大卡，绝不一下摆满！）
+	Check(sim.economy.IsUnlocked("waver") and sim.economy.IsUnlocked("pusher") and sim.economy.IsUnlocked("crystal"), "inc 起步仅解锁翘脚鬼/顶足/鬼晶")
+	Check(not sim.economy.IsUnlocked("belt") and not sim.economy.IsUnlocked("arm") and not sim.economy.IsUnlocked("gantry"), "inc 传送带/装卸臂/机架初始未解锁，随游玩渐进解锁")
+	var starter_hud := Hud.new()
+	add_child(starter_hud)
+	starter_hud.Bind(sim)
+	starter_hud.HideIntro()
+	starter_hud.Refresh(0.016)
+	var visible_starter_cards := 0
+	for cid_key in starter_hud._buttons:
+		if (starter_hud._buttons[cid_key] as Control).visible:
+			visible_starter_cards += 1
+	CheckEq(visible_starter_cards, 3, "inc 开局底栏只呈现 3 张大卡，零灰锁堆砌")
+	starter_hud.free()
+
+	# 3) 100% 拆除返还（用起步已解锁的顶足机测试，随后击杀 2 魅解锁传送带/装卸臂）
+	sim.economy.budget = 200
+	var b_before := sim.economy.budget
+	var built_pusher := sim.Build("mechanism", "pusher", Vector2i(14, 14), 0, 0)
+	Check(bool(built_pusher.get("ok", false)), "在初始可建区内成功建造顶足机关")
+	var b_after_build := sim.economy.budget
+	var cost_pusher := b_before - b_after_build
+	Check(cost_pusher > 0, "建造顶足正常扣除预算")
+	var rm_pusher := sim.RemoveAt(Vector2i(14, 14), false, 0)
+	Check(bool(rm_pusher.get("ok", false)), "拆除顶足成功")
+	CheckEq(sim.economy.budget, b_before, "inc 拆除全额返还 100% 预算")
+
+	# 4) 击杀赏金、击杀渐进解锁（2 杀解锁 belt + arm）与永不失败突破（含魅王撤退信号）
+	var bounty_log := []
+	var retreat_log := []
+	var tier_adv_log := []
+	var bp_unlock_log := []
+	sim.events.EnemyBountyEarned.connect(func(eid: int, _p: Vector2, amt: int, is_boss: bool):
+		bounty_log.append({"id": eid, "amount": amt, "boss": is_boss})
+	)
+	sim.events.TierBossRetreated.connect(func(t: int):
+		retreat_log.append(t)
+	)
+	sim.events.TierAdvanced.connect(func(t: int, unlocked: Array):
+		tier_adv_log.append({"tier": t, "unlocked": unlocked})
+	)
+	sim.events.BlueprintsUnlocked.connect(func(ids: Array):
+		bp_unlock_log.append(ids)
+	)
+	sim.DebugClearEnemies()
+	var bud_pre_kill := sim.economy.budget
+	var e_bounty := sim.SpawnEnemy(Vector2(10.0, 0.0), 10.0, 0.0, 1.0, false, 17, 1, 0.0)
+	sim._kill_enemy(sim.enemies[e_bounty], false)
+	CheckEq(sim.economy.budget, bud_pre_kill + 17, "击杀魅立刻发放赏金进 budget")
+	Check(bounty_log.size() == 1 and int(bounty_log[0]["amount"]) == 17, "击杀魅触发 EnemyBountyEarned 信号")
+	var e_bounty2 := sim.SpawnEnemy(Vector2(10.0, 0.0), 10.0, 0.0, 1.0, false, 10, 1, 0.0)
+	sim._kill_enemy(sim.enemies[e_bounty2], false)
+	Check(sim.economy.IsUnlocked("belt") and sim.economy.IsUnlocked("arm"), "累计 2 次击杀自动渐进解锁传送带与装卸臂")
+	Check(bp_unlock_log.size() >= 1, "渐进解锁触发 BlueprintsUnlocked 信号")
+
+	var e_breach := sim.SpawnEnemy(Vector2(0.0, 0.0), 10.0, 1.0, 1.0, false, 5, 1, 0.0)
+	sim._breach(sim.enemies[e_breach])
+	CheckEq(sim.run_state, Sim.PLAYING, "inc 普通魅突破中心绝不判负")
+
+	var boss_breach := sim.SpawnEnemy(Vector2(0.0, 0.0), 100.0, 0.5, 0.5, true, 50, 1, sim.config.clear_line * 1.5)
+	sim.boss_active_id = boss_breach
+	sim._breach(sim.enemies[boss_breach])
+	CheckEq(sim.run_state, Sim.PLAYING, "inc 阶位魅王突破中心绝不判负")
+	CheckEq(retreat_log.size(), 1, "阶位魅王突破时触发 TierBossRetreated 信号")
+	CheckEq(sim.boss_active_id, -1, "阶位魅王撤退后 boss_active_id 重置为 -1")
+
+	# 5) 全部 7 项城邦升级验证 + 扩地渐进解锁高塔三件套
+	sim.economy.budget = 50000
+	var rect_before := sim.grid.build_rect
+	var upg_ids := ["expand_land", "expand_layers", "belt_speed", "arm_speed", "crystal_cap", "tempo", "wave_power"]
+	for uid in upg_ids:
+		var r_upg := sim.BuyUpgrade(uid)
+		Check(bool(r_upg.get("ok", false)), "升级 %s 购买成功" % uid)
+		CheckEq(sim.UpgradeLevel(uid), 1, "升级 %s 等级变为 1" % uid)
+	Check(sim.economy.IsUnlocked("gantry") and sim.economy.IsUnlocked("elevator") and sim.economy.IsUnlocked("lifter"), "扩建厂区自动渐进解锁龙门机架/升降梯/顶升机")
+	CheckEq(sim.grid.build_rect.size.x, rect_before.size.x + 2, "expand_land 让 build_rect 宽高各 +2（外扩 1 圈）")
+	CheckEq(sim.grid.build_rect.size.y, rect_before.size.y + 2, "expand_land 纵向也外扩 1 圈")
+	CheckEq(sim.grid.max_layers, 3, "expand_layers 让 max_layers 从 2 升至 3")
+	CheckNear(sim.upg_belt_speed_mult, 1.25, "belt_speed 1 级速度倍率 1.25", 0.001)
+	CheckNear(sim.upg_arm_speed_mult, 1.25, "arm_speed 1 级速度倍率 1.25", 0.001)
+	CheckNear(sim.upg_arm_drain_mult, 0.5, "arm_speed 1 级装卸臂耗能减半", 0.001)
+	Check(bool(sim.BuyUpgrade("arm_speed").get("ok", false)), "arm_speed 升至 2 级")
+	CheckNear(sim.upg_arm_drain_mult, 0.0, "arm_speed 2 级实现零耗能换晶", 0.001)
+	CheckNear(sim.upg_crystal_cap_bonus, 2.0, "crystal_cap 1 级在 4 格基础上 +3 达 7 格（相对默认 5 为 +2）", 0.001)
+	CheckNear(sim.upg_crystal_charge_bonus, 1.0, "crystal_cap 1 级脉冲充能 +1.0", 0.001)
+	CheckNear(sim.upg_tempo_mult, 1.15, "tempo 1 级节拍倍率 1.15", 0.001)
+	CheckNear(sim.upg_amp_mult, 1.18, "wave_power 1 级波幅倍率 1.18", 0.001)
+	CheckNear(sim.upg_range_mult, 1.10, "wave_power 1 级射程倍率 1.10", 0.001)
+
+	# 6) 6 层高塔 + 高空增益 + L0->L1->L2 升降梯连续提晶
+	while sim.grid.max_layers < 6:
+		Check(bool(sim.BuyUpgrade("expand_layers").get("ok", false)), "继续升级 expand_layers 至 %d" % (sim.grid.max_layers + 1))
+	CheckEq(sim.grid.max_layers, 6, "max_layers 已扩建至 6 层")
+	var col := Vector2i(14, 12)
+	for l in range(1, 6):
+		Check(bool(sim.Build("deck", "gantry", col, 0, l).get("ok", false)), "在第 %d 层叠建龙门机架" % l)
+	var w_l0 := sim.Build("ghost", "waver", col, 0, 0)
+	var w_l5 := sim.Build("ghost", "waver", col, 0, 5)
+	Check(bool(w_l0.get("ok", false)) and bool(w_l5.get("ok", false)), "同列 L0 与 L5 同时放置翘脚鬼")
+	var g_l0: SimGhost = sim.ghosts.get(int(w_l0.get("id", -1)))
+	var g_l5: SimGhost = sim.ghosts.get(int(w_l5.get("id", -1)))
+	Check(g_l0 != null and g_l5 != null, "L0 与 L5 鬼实体有效")
+	if g_l0 != null and g_l5 != null:
+		Check(g_l5.EffAmplitude() > g_l0.EffAmplitude(), "L5 高层鬼 EffAmplitude 高于 L0（%.2f > %.2f）" % [g_l5.EffAmplitude(), g_l0.EffAmplitude()])
+		Check(g_l5.EffRange() > g_l0.EffRange(), "L5 高层鬼 EffRange 高于 L0（%.2f > %.2f）" % [g_l5.EffRange(), g_l0.EffRange()])
+		CheckNear(g_l5.EffAmplitude() / g_l0.EffAmplitude(), 1.0 + 5.0 * sim.elevation_amp_bonus, "高层振幅增益符合公式", 0.01)
+
+	var elev_col := Vector2i(12, 14)
+	Check(bool(sim.Build("belt", "elevator", elev_col, 0, 0).get("ok", false)), "建造 L0 升降梯")
+	Check(bool(sim.Build("deck", "gantry", elev_col, 0, 1).get("ok", false)), "建造 L1 机架承接升降梯")
+	Check(bool(sim.Build("belt", "elevator", elev_col, 0, 1).get("ok", false)), "建造 L1 升降梯")
+	Check(bool(sim.Build("deck", "gantry", elev_col, 0, 2).get("ok", false)), "建造 L2 机架作为终点平台")
+	var sc_elev := sim.DebugSpawnChargedCrystal(Vector2i(13, 14), "crystal", 0)
+	Check(bool(sc_elev.get("ok", false)), "生成测试鬼晶准备上梯")
+	var elev_cid := int(sc_elev.get("id", -1))
+	Check(bool(sim.PickCrystal(sc_elev["cell"], 0).get("ok", false)), "拿起测试鬼晶")
+	Check(bool(sim.DropHeld(elev_col, 0).get("ok", false)), "将鬼晶放上 L0 升降梯")
+	_step_for(sim, 3.0)
+	var ec: SimCrystal = sim.crystals.get(elev_cid)
+	Check(ec != null and ec.layer == 2 and ec.cell == elev_col, "鬼晶经 L0→L1 升降梯链成功运抵 L2 平台（当前 layer=%d）" % (ec.layer if ec != null else -1))
+
+	# 7) 阶位魅王召唤、抗清场线金焰灼烧、超线瞬杀晋阶与解锁
+	sim.DebugClearEnemies()
+	sim.tier_kills = sim.tier_goal
+	Check(sim.CanSummonTierBoss(), "击杀达标后 CanSummonTierBoss() == true")
+	var s_boss := sim.SummonTierBoss()
+	Check(bool(s_boss.get("ok", false)), "SummonTierBoss() 成功召唤阶位魅王")
+	var boss_id := int(s_boss.get("enemy_id", -1))
+	var boss: SimEnemy = sim.enemies.get(boss_id)
+	Check(boss != null and boss.IsBoss(), "召唤的实体是 Boss")
+	Check(boss != null and boss.clear_resist > sim.config.clear_line, "阶位魅王拥有高于 clear_line 的 clear_resist")
+	if boss != null:
+		# 阶段 A：包络线处于 [clear_line, clear_resist) -> 造成重度金焰灼烧，不直接瞬杀
+		var mid_env := (sim.config.clear_line + boss.clear_resist) * 0.5
+		sim.field.Clear()
+		sim.field.AddSource(boss.pos, 1.0, 0.0, mid_env, 10.0)
+		var hp_before_burn := boss.hp
+		sim._tick_enemies(0.1)
+		Check(sim.enemies.has(boss_id), "介于 clear_line 与 clear_resist 之间时不瞬杀魅王")
+		Check(boss.hp < hp_before_burn, "介于 clear_line 与 clear_resist 之间时造成强力金焰灼烧")
+		# 阶段 B：包络线 >= clear_resist -> 瞬杀魅王并晋升第 2 阶、解锁 crank & relay
+		sim.field.Clear()
+		sim.field.AddSource(boss.pos, 1.0, 0.0, boss.clear_resist + 0.5, 10.0)
+		sim._tick_enemies(0.05)
+		Check(not sim.enemies.has(boss_id), "达到 clear_resist 后瞬杀阶位魅王")
+		CheckEq(sim.tier, 2, "击败 1 阶魅王后 tier 晋升为 2")
+		Check(sim.economy.IsUnlocked("crank"), "晋阶 2 解锁长撬 crank")
+		Check(sim.economy.IsUnlocked("relay"), "晋阶 2 解锁接力鬼 relay")
+		Check(tier_adv_log.size() == 1 and int(tier_adv_log[0]["tier"]) == 2, "晋阶触发 TierAdvanced 信号")
+
+	# 8) HUD + WorldView + 2.5D 立绘集成（inc 关卡）
+	var cam := Camera3D.new()
+	var wv := WorldView.new()
+	add_child(cam)
+	add_child(wv)
+	wv.Bind(sim, cam)
+	Check(wv._deck_nodes.size() >= 7, "WorldView 为 6 层高塔与升降梯机架生成全部 DeckView 节点（%d）" % wv._deck_nodes.size())
+	var standee_found := 0
+	var anim_tested := false
+	for gid in wv._ghost_nodes:
+		var gn: GhostView = wv._ghost_nodes[gid]
+		if gn.find_child("ArtVisual_*", true, false) != null:
+			standee_found += 1
+		if not anim_tested and gn._art_sprite != null:
+			anim_tested = true
+			gn.Sync(sim, 0.5)
+			var base_y := gn._art_sprite.position.y
+			gn.PlayPulseAnim()
+			gn.Sync(sim, 0.72)
+			Check(gn._pulse_kick > 0.0 and gn._spark_node != null and gn._spark_node.visible, "鬼触发脉冲时亮起迷你星芒并进入触发动画")
+			Check(gn._art_sprite.position.y > base_y + 0.05 or gn._art_sprite.scale.y > gn._base_sprite_scale.y * 1.05, "鬼触发脉冲时立绘有明显弹跳/拉伸动作反馈")
+	Check(standee_found >= 2, "WorldView 上的鬼节点成功挂载 ArtVisual 2.5D 纸片立绘（%d）" % standee_found)
+	var hud := Hud.new()
+	add_child(hud)
+	hud.Bind(sim)
+	hud.HideIntro()
+	Check(hud._upgrade_panel != null and not hud._upgrade_panel.visible, "inc 关卡进关后右侧升级抽屉默认收起，把画面还给 3D 舞台")
+	Check(hud._help_button != null and hud._help_button.visible, "右上角提供精巧图鉴勋章按钮")
+	hud._on_card_hovered("ghost", "hammer")
+	hud.Refresh(0.016)
+	Check(hud._formula_panel != null and hud._formula_panel.visible and hud._formula_label.text.find("摆锤鬼") >= 0, "悬停底栏卡牌即时弹出精致悬浮提示卡")
+	hud._on_card_unhovered()
+	hud.ToggleHelp()
+	Check(hud._help != null and hud._help.visible, "一键打开触发条件与闭环速查图鉴")
+	hud.ToggleHelp()
+	hud.ToggleUpgradePanel()
+	Check(hud._upgrade_panel.visible, "ToggleUpgradePanel() 可展开升级抽屉")
+	hud.ToggleUpgradePanel()
+	Check(not hud._upgrade_panel.visible, "ToggleUpgradePanel() 可重新收起升级抽屉")
+	hud.SetLayerState(5, 6, false)
+	Check(hud._layer_bar != null and hud._layer_bar.visible, "6 层高塔下 HUD 楼层步进器可见")
+	hud.free()
+	wv.free()
+	cam.free()
 	ArtRegistry.ClearCache()
 	ThemeFactory.ClearCache()
 
@@ -3003,6 +3314,20 @@ func Test_V171CriticFixes() -> void:
 	Check(hud._codex_panel._panel.custom_minimum_size.y <= 605.0, "工场手记面板高度自适应 647px 视口不裁切")
 	hud.free()
 
+	# 8. 传送带闭环侦测 API（开口带非闭环，闭合 2×2 环路精确返回 4 格与相邻机关数）
+	var sim_lp := _new_sim_custom(_test_level(9, 9))
+	sim_lp.Build("mechanism", "pusher", Vector2i(2, 3), 2)
+	var b1 := int(sim_lp.Build("belt", "belt", Vector2i(3, 3), 1).get("id", -1))
+	var b2 := int(sim_lp.Build("belt", "belt", Vector2i(3, 4), 0).get("id", -1))
+	var b3 := int(sim_lp.Build("belt", "belt", Vector2i(4, 4), 3).get("id", -1))
+	Check(sim_lp.BeltLoopIds(b1).is_empty(), "开口 3 格传送带未闭合时 BeltLoopIds 返回空")
+	var b4 := int(sim_lp.Build("belt", "belt", Vector2i(4, 3), 2).get("id", -1))
+	var linfo := sim_lp.BeltLoopInfo(b4)
+	Check(bool(linfo.get("closed", false)), "第 4 格接驳后 2×2 传送带立即判定闭合")
+	CheckEq((linfo.get("ids", []) as Array).size(), 4, "2×2 传送带闭环精确返回全部 4 条传送带 ID")
+	CheckEq(int(linfo.get("mech_count", 0)), 1, "紧贴机关的闭环精确统计 1 台相邻机关")
+	Check(b2 >= 0 and b3 >= 0, "闭环中段传送带 ID 均有效")
+
 
 # ---------------------------------------------------------------------------
 
@@ -3067,8 +3392,142 @@ func _power_cell(sim: Sim, mech_cell: Vector2i, crystal_cell: Vector2i, charge: 
 func _new_sim(level_id: String) -> Sim:
 	var sim := Sim.new()
 	var cfg := SimConfig.FromDictionary(GameData.Game())
-	sim.Setup(GameData.Level(level_id), cfg)
+	var data := GameData.Level(level_id) if GameData.LevelIds().has(level_id) else {}
+	if data.is_empty():
+		match level_id:
+			"01": data = _fixture_level_01()
+			"02": data = _fixture_level_02()
+			"03": data = _fixture_level_03()
+	sim.Setup(data, cfg)
 	return sim
+
+
+func _fixture_level_01() -> Dictionary:
+	return {
+		"id": "01",
+		"next_level": "02",
+		"grid": {"w": 13, "h": 13},
+		"buildable": {"x": 3, "y": 3, "w": 7, "h": 7},
+		"max_layers": 1,
+		"allow_outlaw": false,
+		"center_radius": 1.6,
+		"spawn_radius": 6.2,
+		"max_breaches": 10,
+		"budget": 80,
+		"unlocks": ["waver", "pusher", "belt", "arm", "crystal"],
+		"initial": [
+			{"kind": "ghost", "type": "waver", "cell": [3, 8], "facing": 0},
+		],
+		"initial_crystals": [
+			{"cell": [5, 8], "charge": 5},
+			{"cell": [5, 6], "charge": 5},
+			{"cell": [3, 6], "charge": 0},
+		],
+		"hints": [
+			{"when": "lab_prep", "text": "试机阶段：放机关并插鬼晶即可试跑"},
+			{"when": "no_power", "text": "把充能鬼晶拖进机关槽里"},
+			{"when": "default", "text": "守住四波"},
+		],
+		"rewards": [
+			{"budget": 24, "unlock": "crank"},
+			{"budget": 28},
+			{"budget": 32},
+			{"budget": 40},
+		],
+		"waves": [
+			{"prep": 35.0, "groups": [{"count": 2, "interval": 2.5, "center_deg": 146, "arc_deg": 0, "hp": 36, "speed": 0.45}]},
+			{"prep": 18.0, "groups": [{"count": 3, "interval": 2.5, "center_deg": 146, "arc_deg": 0, "hp": 50, "speed": 0.46, "armor": 0.4}]},
+			{"prep": 18.0, "groups": [{"count": 3, "interval": 2.4, "center_deg": 146, "arc_deg": 0, "hp": 60, "speed": 0.48, "armor": 0.6}]},
+			{"prep": 20.0, "groups": [
+				{"count": 1, "interval": 3.0, "center_deg": 146, "arc_deg": 0, "hp": 200, "speed": 0.30, "armor": 0.3, "boss": true},
+				{"count": 2, "interval": 2.5, "center_deg": 146, "arc_deg": 0, "hp": 45, "speed": 0.48},
+			]},
+		],
+	}
+
+
+func _fixture_level_02() -> Dictionary:
+	return {
+		"id": "02",
+		"next_level": "03",
+		"grid": {"w": 15, "h": 15},
+		"buildable": {"x": 3, "y": 3, "w": 9, "h": 9},
+		"max_layers": 1,
+		"allow_outlaw": false,
+		"center_radius": 1.6,
+		"spawn_radius": 7.0,
+		"max_breaches": 10,
+		"budget": 100,
+		"unlocks": ["waver", "relay", "hammer", "pendulum", "pusher", "crank", "belt", "arm", "crystal"],
+		"initial": [
+			{"kind": "ghost", "type": "waver", "cell": [4, 4], "facing": 0},
+			{"kind": "ghost", "type": "relay", "cell": [8, 4], "facing": 0},
+			{"kind": "ghost", "type": "hammer", "cell": [5, 8], "facing": 0},
+			{"kind": "ghost", "type": "pendulum", "cell": [6, 8], "facing": 0},
+		],
+		"initial_crystals": [
+			{"cell": [6, 4], "charge": 5},
+			{"cell": [4, 7], "charge": 5},
+			{"cell": [4, 6], "charge": 0},
+		],
+		"hints": [],
+		"rewards": [{"budget": 30}, {"budget": 35}, {"budget": 40}, {"budget": 50}],
+		"waves": [
+			{"prep": 35.0, "groups": [{"count": 2, "interval": 2.5, "center_deg": 0, "arc_deg": 0, "hp": 40, "speed": 0.45}]},
+			{"prep": 18.0, "groups": [{"count": 3, "interval": 2.4, "center_deg": 90, "arc_deg": 0, "hp": 60, "speed": 0.46, "armor": 0.5}]},
+			{"prep": 18.0, "groups": [{"count": 4, "interval": 2.2, "center_deg": 180, "arc_deg": 0, "hp": 70, "speed": 0.48}]},
+			{"prep": 20.0, "groups": [{"count": 1, "interval": 3.0, "center_deg": 270, "arc_deg": 0, "hp": 320, "speed": 0.28, "armor": 0.3, "boss": true}]},
+		],
+	}
+
+
+func _fixture_level_03() -> Dictionary:
+	return {
+		"id": "03",
+		"next_level": "",
+		"grid": {"w": 15, "h": 15},
+		"buildable": {"x": 5, "y": 5, "w": 5, "h": 5},
+		"max_layers": 3,
+		"layer_height": 1.65,
+		"allow_outlaw": true,
+		"outlaw_pressure": 1.0,
+		"expand_per_wave": 1,
+		"center_radius": 1.6,
+		"spawn_radius": 7.0,
+		"max_breaches": 10,
+		"budget": 120,
+		"unlocks": [
+			"waver", "relay", "hammer", "pendulum", "anchor",
+			"pusher", "crank", "lifter",
+			"gantry", "belt", "elevator", "arm", "crystal",
+		],
+		"initial": [
+			{"kind": "deck", "type": "gantry", "cell": [6, 6], "layer": 1},
+			{"kind": "deck", "type": "gantry", "cell": [6, 8], "layer": 1},
+			{"kind": "deck", "type": "gantry", "cell": [5, 8], "layer": 1},
+			{"kind": "deck", "type": "gantry", "cell": [8, 6], "layer": 1},
+			{"kind": "mechanism", "type": "lifter", "cell": [6, 6], "facing": 0, "layer": 0},
+			{"kind": "ghost", "type": "waver", "cell": [6, 6], "facing": 0, "layer": 1},
+			{"kind": "ghost", "type": "hammer", "cell": [6, 8], "facing": 0, "layer": 1},
+			{"kind": "mechanism", "type": "pusher", "cell": [5, 8], "facing": 0, "layer": 1},
+			{"kind": "ghost", "type": "pendulum", "cell": [7, 8], "facing": 0, "layer": 0},
+			{"kind": "belt", "type": "elevator", "cell": [8, 6], "facing": 0, "layer": 0},
+		],
+		"initial_crystals": [
+			{"cell": [6, 5], "charge": 5, "layer": 0},
+			{"cell": [5, 6], "charge": 5, "layer": 0},
+			{"cell": [8, 5], "charge": 0, "layer": 0},
+		],
+		"hints": [],
+		"rewards": [{"budget": 40}, {"budget": 45}, {"budget": 50}, {"budget": 55}, {"budget": 60}],
+		"waves": [
+			{"prep": 35.0, "groups": [{"count": 2, "interval": 2.5, "center_deg": 225, "arc_deg": 0, "hp": 36, "speed": 0.45}]},
+			{"prep": 18.0, "groups": [{"count": 3, "interval": 2.4, "center_deg": 135, "arc_deg": 0, "hp": 60, "speed": 0.46, "armor": 0.5}]},
+			{"prep": 18.0, "groups": [{"count": 4, "interval": 2.2, "center_deg": 45, "arc_deg": 0, "hp": 70, "speed": 0.48}]},
+			{"prep": 18.0, "groups": [{"count": 4, "interval": 2.2, "center_deg": 315, "arc_deg": 0, "hp": 80, "speed": 0.48}]},
+			{"prep": 20.0, "groups": [{"count": 1, "interval": 3.0, "center_deg": 225, "arc_deg": 0, "hp": 420, "speed": 0.25, "armor": 0.3, "boss": true}]},
+		],
+	}
 
 
 func _step_for(sim: Sim, seconds: float) -> void:

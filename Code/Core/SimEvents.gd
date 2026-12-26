@@ -74,3 +74,13 @@ signal PrepHoldChanged(held: bool)
 signal LabRefilled
 ## 世界被整体重建（失败回溯 / 读档）。视图收到后应重建全部实体节点。
 signal WorldRestored
+
+## 增量城邦模式事件。
+signal EnemyBountyEarned(enemy_id: int, pos: Vector2, amount: int, is_boss: bool)
+signal UpgradePurchased(upgrade_id: String, new_level: int, cost: int)
+signal LayersExpanded(new_max_layers: int)
+signal TierAdvanced(new_tier: int, unlocked_ids: Array)
+signal TierBossSummoned(tier: int, enemy_id: int)
+signal TierBossRetreated(tier: int)
+## 渐进里程碑解锁新蓝图（ids 为本次新解锁的 blueprint id 列表）。
+signal BlueprintsUnlocked(ids: Array)

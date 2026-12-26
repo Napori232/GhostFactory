@@ -24,6 +24,7 @@ var swap_period: float = 1.0
 var drain: float = 1.0
 var timer: float = 0.0
 var work_pulse: float = 0.0
+var last_status: String = "idle"
 var cost: int = 0
 
 

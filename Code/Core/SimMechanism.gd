@@ -27,6 +27,8 @@ var effect: String = "push"
 var crystal_id: int = -1
 var push_timer: float = 0.0
 var pushing: bool = false
+var belt_io_cooldown: float = 0.0
+var last_ejected_id: int = -1
 
 var reach: float = 0.62
 var min_reach: float = 0.0
@@ -68,6 +70,8 @@ func Configure(id_: int, type_id_: String, d: Dictionary, cell_: Vector2i, facin
 	crystal_id = -1
 	push_timer = 0.0
 	pushing = false
+	belt_io_cooldown = 0.0
+	last_ejected_id = -1
 	return self
 
 

@@ -176,13 +176,49 @@ static func InstantiateVisual(category: String, id: String, fallback_height: flo
 		sprite_node.position = Vector3(0.0, target_h * 0.5, 0.0)
 		var billboard_on := bool(ov.get("billboard", true))
 		sprite_node.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y if billboard_on else BaseMaterial3D.BILLBOARD_DISABLED
+		sprite_node.shaded = false
+		sprite_node.modulate = Color(1.0, 1.0, 1.0, 1.0)
 		sprite_node.alpha_cut = SpriteBase3D.ALPHA_CUT_OPAQUE_PREPASS
+		sprite_node.alpha_scissor_threshold = 0.22
+		sprite_node.double_sided = true
+		sprite_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		if bool(ov.get("pixel_art", bool(mf.get("pixel_art_sprites", false)))):
 			sprite_node.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 		else:
-			sprite_node.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+			sprite_node.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 		_apply_override_transform(sprite_node, ov)
 		pivot.add_child(sprite_node)
+
+		# 弹丸论破 / 纸片微缩模型底座：让 2.5D 立绘稳稳插在暗铁黄铜圆盘上
+		if category in ["ghost", "mechanism", "swapper", "enemy"]:
+			var stand_base := MeshInstance3D.new()
+			stand_base.name = "StandBase"
+			var disc := CylinderMesh.new()
+			disc.top_radius = 0.34
+			disc.bottom_radius = 0.36
+			disc.height = 0.045
+			disc.radial_segments = 24
+			stand_base.mesh = disc
+			stand_base.material_override = Palette.Solid(Color(0.153, 0.165, 0.20), 0.78, 0.36)
+			stand_base.position = Vector3(0.0, 0.0225, 0.0)
+			stand_base.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			wrapper.add_child(stand_base)
+
+			var brass_rim := MeshInstance3D.new()
+			brass_rim.name = "StandBaseRim"
+			var rim_mesh := TorusMesh.new()
+			rim_mesh.inner_radius = 0.325
+			rim_mesh.outer_radius = 0.36
+			rim_mesh.rings = 24
+			rim_mesh.ring_segments = 8
+			brass_rim.mesh = rim_mesh
+			brass_rim.rotation.x = PI * 0.5
+			brass_rim.position = Vector3(0.0, 0.028, 0.0)
+			brass_rim.material_override = Palette.Solid(Color(0.788, 0.612, 0.306), 0.85, 0.28)
+			brass_rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			wrapper.add_child(brass_rim)
+
+		wrapper.set_meta("is_standee", true)
 
 	return {
 		"ok": true,

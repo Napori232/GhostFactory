@@ -12,6 +12,17 @@ var _color: Color = Color(0.31, 0.88, 0.77)
 var held_mode: bool = false
 var _art_glow_mats: Array = []
 var _art_sprite: Sprite3D
+var _charge_label: Label3D
+var _pivot: Node3D
+var _base_sprite_scale: Vector3 = Vector3.ONE
+var _base_sprite_pos: Vector3 = Vector3.ZERO
+var _pop_t: float = 0.0
+var _charge_flash: float = 0.0
+
+
+## 被发波鬼充能瞬间触发弹性跃动与亮光闪烁（让传送带充电正反馈一目了然）。
+func PlayChargePop() -> void:
+	_charge_flash = 1.0
 
 
 func Bind(sim: Sim, crystal_id: int) -> void:
@@ -28,8 +39,16 @@ func _build(type_id: String, color: Color, radius: float, height: float) -> void
 	var art := ArtRegistry.InstantiateVisual("crystal", type_id, height)
 	if bool(art.get("ok", false)):
 		add_child(art["root"] as Node3D)
+		_pivot = art.get("pivot") as Node3D
 		_art_glow_mats = art.get("glow_mats", [])
 		_art_sprite = art.get("sprite") as Sprite3D
+		_pop_t = 0.0
+		if _art_sprite != null:
+			_base_sprite_scale = _art_sprite.scale
+			_base_sprite_pos = _art_sprite.position
+			if _pivot != null:
+				_pivot.rotation.x = -1.45
+		_build_charge_label()
 		return
 
 	# 外壳：空晶呈暗玻璃轮廓，满晶微微透光
@@ -62,9 +81,22 @@ func _build(type_id: String, color: Color, radius: float, height: float) -> void
 	_core_mat = Palette.Glow(color.lightened(0.22), 0.9)
 	_core.material_override = _core_mat
 	add_child(_core)
+	_build_charge_label()
 
 
-func Sync(sim: Sim, now: float, _dt: float) -> void:
+func _build_charge_label() -> void:
+	# 电量完全通过鬼晶本身的发光强度、尺寸与悬浮动态表达，不再浮空贴系统字。
+	_charge_label = null
+
+
+static func _ease_out_back(t: float) -> float:
+	var c1 := 1.70158
+	var c3 := c1 + 1.0
+	var x := t - 1.0
+	return 1.0 + c3 * x * x * x + c1 * x * x
+
+
+func Sync(sim: Sim, now: float, dt: float) -> void:
 	var c: SimCrystal = sim.crystals.get(id)
 	if c == null:
 		visible = false
@@ -111,6 +143,38 @@ func Sync(sim: Sim, now: float, _dt: float) -> void:
 	else:
 		visible = false
 	_set_energy(c)
+	if _charge_flash > 0.0:
+		_charge_flash = maxf(0.0, _charge_flash - dt * 2.8)
+	if _art_sprite != null:
+		_pop_t = minf(1.0, _pop_t + dt / 0.28)
+		if _pivot != null:
+			_pivot.rotation.x = lerpf(-1.45, 0.0, _ease_out_back(_pop_t)) if _pop_t < 1.0 else 0.0
+		var ratio := clampf(c.charge / maxf(c.capacity, 0.001), 0.0, 1.0)
+		var pop_kick := sin(_charge_flash * PI) * 0.24
+		var sc := lerpf(0.74, 1.14, ratio) + pop_kick
+		var bob := sin(now * 3.4 + float(id)) * (0.048 if has_charge else 0.004) + pop_kick * 0.35
+		_art_sprite.scale = _base_sprite_scale * sc
+		_art_sprite.position = _base_sprite_pos + Vector3(0.0, bob, 0.0)
+		# 空晶呈低饱和烟灰紫，满晶呈通透明亮青金，无需浮空文字一眼区分空/满！
+		var base_mod: Color
+		if not has_charge:
+			base_mod = Color(0.46, 0.44, 0.56, 0.86)
+		elif ratio >= 0.99:
+			base_mod = Color(1.08, 1.15, 1.10, 1.0)
+		else:
+			base_mod = Color(0.84, 0.98, 0.96, 1.0)
+		if _charge_flash > 0.01:
+			base_mod = base_mod.lerp(Color(1.45, 1.48, 1.18, 1.0), _charge_flash * 0.72)
+		_art_sprite.modulate = base_mod
+	if _charge_label != null:
+		# 插在机关槽里时由机关头顶统一显示电量，地上与带面上独立显示电量避免重叠
+		if c.slotted_in >= 0 or held_mode:
+			_charge_label.visible = false
+		else:
+			_charge_label.visible = true
+			var ch_i := int(floor(c.charge + 0.001))
+			_charge_label.text = "⚡%d" % ch_i if ch_i > 0 else "空"
+			_charge_label.modulate = Color(0.45, 1.0, 0.92, 0.95) if ch_i > 0 else Color(0.62, 0.64, 0.72, 0.78)
 
 
 func _set_energy(c: SimCrystal) -> void:
@@ -130,4 +194,4 @@ func _set_energy(c: SimCrystal) -> void:
 		m.emission = _color.lightened(0.08)
 		m.emission_energy_multiplier = (0.18 + ratio * 0.88) if charged else 0.03
 	if _art_sprite != null:
-		_art_sprite.modulate = _color.lerp(Color.WHITE, 0.45 + ratio * 0.55) if charged else Color(0.55, 0.65, 0.72, 0.72)
+		_art_sprite.modulate = Color(0.55, 1.0, 0.95, 1.0).lerp(Color.WHITE, 0.35 + ratio * 0.45) if charged else Color(0.32, 0.36, 0.44, 0.66)

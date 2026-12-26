@@ -14,6 +14,8 @@ extends RefCounted
 var speed: float = 6.0
 ## 垂直高差对三维波传播距离的权重（默认 0.55，使上下两层同频鬼可在正下方自然相干叠加越清场线）。
 var vertical_weight: float = 0.55
+## 纯正相叠加模式（增量模式开启）：所有在射程内的波源幅值直接相加，永不反相抵消。
+var positive_only: bool = false
 
 var _pos: PackedVector2Array = PackedVector2Array()
 var _height: PackedFloat64Array = PackedFloat64Array()
@@ -55,6 +57,7 @@ func Clone() -> SimField:
 	var copy := SimField.new()
 	copy.speed = speed
 	copy.vertical_weight = vertical_weight
+	copy.positive_only = positive_only
 	copy._pos = _pos.duplicate()
 	copy._height = _height.duplicate()
 	copy._period = _period.duplicate()
@@ -69,6 +72,18 @@ func EnvelopeAt(p: Vector2, height: float = 0.0) -> float:
 	var count := _pos.size()
 	if count == 0:
 		return 0.0
+	if positive_only:
+		var sum_amp := 0.0
+		for i in count:
+			var dz_p := (height - _height[i]) * vertical_weight
+			var d_p := p.distance_to(_pos[i]) if absf(dz_p) <= 0.00001 else sqrt(p.distance_squared_to(_pos[i]) + dz_p * dz_p)
+			var r_p := _range[i]
+			if d_p >= r_p:
+				continue
+			var a_p := _amp[i] * (1.0 - d_p / r_p)
+			if a_p > 0.0:
+				sum_amp += a_p
+		return sum_amp
 	# 以周期为键分组：只有同周期的波才相干叠加。
 	var real := {}
 	var imag := {}

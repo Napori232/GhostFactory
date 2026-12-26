@@ -8,10 +8,10 @@ shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
 
 uniform sampler2D heat_tex : filter_linear, repeat_disable;
-uniform vec3 tint_low : source_color = vec3(0.08, 0.42, 0.48);
-uniform vec3 tint_mid : source_color = vec3(0.92, 0.56, 0.16);
-uniform vec3 tint_clear : source_color = vec3(1.0, 0.78, 0.36);
-uniform vec3 tint_peak : source_color = vec3(1.0, 0.92, 0.76);
+uniform vec3 tint_low : source_color = vec3(0.09, 0.44, 0.50);
+uniform vec3 tint_mid : source_color = vec3(0.96, 0.58, 0.18);
+uniform vec3 tint_clear : source_color = vec3(1.0, 0.84, 0.40);
+uniform vec3 tint_peak : source_color = vec3(1.0, 0.96, 0.82);
 uniform vec2 tex_size = vec2(13.0, 13.0);
 uniform float damage_ratio = 0.172;
 
@@ -25,33 +25,33 @@ void fragment() {
 	c = mix(c, tint_clear, smoothstep(0.56, 0.76, t));
 	c = mix(c, tint_peak, smoothstep(0.76, 1.25, t));
 
-	float base_alpha = smoothstep(0.06, 0.25, v) * 0.13;
-	float mid_alpha = smoothstep(damage_ratio, 1.0, v) * 0.10;
+	float base_alpha = smoothstep(0.08, 0.30, v) * 0.032;
+	float mid_alpha = smoothstep(damage_ratio, 1.0, v) * 0.028;
 	float clear_fill = smoothstep(0.96, 1.06, v);
-	float shimmer = 0.5 + 0.5 * sin(TIME * 2.8 - v * 2.2);
-	float alpha = base_alpha + mid_alpha + clear_fill * (0.09 + 0.025 * shimmer);
+	float shimmer = 0.5 + 0.5 * sin(TIME * 2.4 - v * 2.0);
+	// 极克制的微透底色：绝不糊白遮挡地面石板、机关与角色，只用细锐等高线标示有效射程与清场线
+	float alpha = base_alpha + mid_alpha + clear_fill * (0.030 + 0.010 * shimmer);
 
-	// 锐利等高线：清场线边界最亮（金白），伤害线柔和提示，2× / 3× 标出超高共振核心
-	float dmg_edge = 1.0 - smoothstep(0.0, fw * 1.25, abs(v - damage_ratio));
-	float clear_edge = 1.0 - smoothstep(0.0, fw * 1.45, abs(v - 1.0));
-	float high_edge = (1.0 - smoothstep(0.0, fw * 1.4, abs(v - 2.0)))
-		+ (1.0 - smoothstep(0.0, fw * 1.5, abs(v - 3.5))) * 0.7;
+	// 锐利细等高线：清场线金细边 + 伤害线幽青细边（高可读、零遮挡）
+	float dmg_edge = 1.0 - smoothstep(0.0, fw * 1.05, abs(v - damage_ratio));
+	float clear_edge = 1.0 - smoothstep(0.0, fw * 1.15, abs(v - 1.0));
+	float high_edge = (1.0 - smoothstep(0.0, fw * 1.10, abs(v - 2.0))) * 0.45;
 
-	c = mix(c, vec3(0.45, 0.95, 0.88), clamp(dmg_edge, 0.0, 1.0) * 0.45);
-	c = mix(c, vec3(1.0, 0.96, 0.84), clamp(clear_edge, 0.0, 1.0) * 0.85);
-	c = mix(c, vec3(1.0, 0.90, 0.65), clamp(high_edge, 0.0, 1.0) * 0.35);
+	c = mix(c, vec3(0.42, 0.90, 0.86), clamp(dmg_edge, 0.0, 1.0) * 0.55);
+	c = mix(c, vec3(1.0, 0.88, 0.54), clamp(clear_edge, 0.0, 1.0) * 0.82);
+	c = mix(c, vec3(1.0, 0.82, 0.45), clamp(high_edge, 0.0, 1.0) * 0.35);
 
-	alpha += clamp(dmg_edge, 0.0, 1.0) * 0.10;
-	alpha += clamp(clear_edge, 0.0, 1.0) * 0.36;
-	alpha += clamp(high_edge, 0.0, 1.0) * 0.12;
+	alpha += clamp(dmg_edge, 0.0, 1.0) * 0.09;
+	alpha += clamp(clear_edge, 0.0, 1.0) * 0.20;
+	alpha += clamp(high_edge, 0.0, 1.0) * 0.06;
 
-	// 细格子边界：保留按格可读性
+	// 细格子边界：微弱提示
 	vec2 cs = abs(fract(UV * tex_size) - 0.5);
-	float grid = smoothstep(0.465, 0.5, max(cs.x, cs.y));
-	alpha = max(alpha, grid * 0.08 * step(0.08, v));
+	float grid = smoothstep(0.472, 0.5, max(cs.x, cs.y));
+	alpha = max(alpha, grid * 0.04 * step(0.10, v));
 
 	ALBEDO = c;
-	ALPHA = clamp(alpha, 0.0, 0.62);
+	ALPHA = clamp(alpha, 0.0, 0.26);
 }
 """
 

@@ -1,219 +1,275 @@
 class_name IntroBackdrop
 extends Control
-## 开始界面背景层。参考旧项目 `GhostFactory/src/Code/UI/BackgroundLayer.gd` 的做法：
-## 竖向渐变 + 蓝图网格 + 漂移光斑 + 暗角，再叠一层程序化的废弃工厂剪影。
-##
-## 全部用 CanvasItem 的 draw_* 画，不引入任何贴图 / 字体 / 音频文件；
-## 背景只负责气氛，不接收鼠标，也不会挡住夜卡。
+## 哥特蒸汽主界面「活态剧场舞台」（Neon 审美定制）：
+##   - 底层：大画幅原画缓慢呼吸推拉 + 鼠标景深视差；
+##   - 原画活态光效层：精准叠加在原画塔顶铁砧的打铁火星、中央祭坛 12 颗鬼晶的呼吸幽光与旋转金色星芒大环；
+##   - 非重复活态角色层：前景萌萌齿轮小幽灵自由 8 字漂浮，外围空域有翼影疾魅、暗影小魅、
+##     接力灯笼鬼与摆锤鬼活动，底部传送带更有发光鬼晶源源不断滚动前进（零重影、零穿帮）！
 
-const GRID_SPACING := 56.0
-const GRID_ALPHA := 0.12
-const GLOW_COUNT := 6
-const VIGNETTE_DEPTH := 0.22
+const SPARK_COUNT := 52
 
 var _phase: float = 0.0
-var _spots: Array = []
+var _mouse_n: Vector2 = Vector2.ZERO
+var _mouse_smooth: Vector2 = Vector2.ZERO
 var _custom_tex: Texture2D = null
+var _sparks: Array = []
+var _actors: Dictionary = {}  # id -> Texture2D
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	z_index = -10
 	_custom_tex = ArtRegistry.LoadBackdrop("title_bg")
-	_build_spots()
+	_load_actor_textures()
+	_build_sparks()
 	resized.connect(queue_redraw)
 	set_process(true)
+
+
+func _load_actor_textures() -> void:
+	var paths := {
+		"player":   "res://Assets/Art/sprites/avatar/player_ghost.png",
+		"relay":    "res://Assets/Art/sprites/ghosts/relay.png",
+		"pendulum": "res://Assets/Art/sprites/ghosts/pendulum.png",
+		"crystal":  "res://Assets/Art/sprites/crystals/crystal.png",
+		"enemy":    "res://Assets/Art/sprites/enemies/normal.png",
+		"fast":     "res://Assets/Art/sprites/enemies/fast.png",
+	}
+	for k in paths:
+		var p: String = paths[k]
+		if ResourceLoader.exists(p):
+			var tex := ResourceLoader.load(p) as Texture2D
+			if tex != null:
+				_actors[k] = tex
+
+
+func _build_sparks() -> void:
+	_sparks.clear()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261226
+	for i in SPARK_COUNT:
+		_sparks.append({
+			"x": rng.randf_range(0.04, 0.96),
+			"y": rng.randf_range(0.08, 0.96),
+			"r": rng.randf_range(1.6, 4.2),
+			"speed": rng.randf_range(0.032, 0.095),
+			"sway": rng.randf_range(10.0, 26.0),
+			"ph": rng.randf_range(0.0, TAU),
+			"cyan": i % 4 == 0,
+		})
 
 
 func _process(delta: float) -> void:
 	if not is_visible_in_tree():
 		return
 	_phase += delta
+	if size.x > 10.0 and size.y > 10.0:
+		var mp := get_local_mouse_position()
+		_mouse_n = Vector2(
+			clampf((mp.x / size.x - 0.5) * 2.0, -1.0, 1.0),
+			clampf((mp.y / size.y - 0.5) * 2.0, -1.0, 1.0)
+		)
+	_mouse_smooth = _mouse_smooth.lerp(_mouse_n, clampf(delta * 4.0, 0.0, 1.0))
 	queue_redraw()
-
-
-func _build_spots() -> void:
-	_spots.clear()
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 20261118
-	for i in GLOW_COUNT:
-		_spots.append({
-			"anchor": Vector2(rng.randf_range(0.05, 0.95), rng.randf_range(0.05, 0.85)),
-			"radius": rng.randf_range(0.10, 0.23),
-			"speed": rng.randf_range(0.35, 0.9),
-			"phase": rng.randf_range(0.0, TAU),
-			"alternate": i % 3 == 1,
-		})
 
 
 func _draw() -> void:
 	if size.x < 4.0 or size.y < 4.0:
 		return
+	var w := size.x
+	var h := size.y
+	var par := _mouse_smooth
+
+	# 1. 大画幅哥特蒸汽背景（缓慢呼吸推拉 + 鼠标准景深视差）
 	if _custom_tex != null:
 		var tsz := _custom_tex.get_size()
 		if tsz.x > 1.0 and tsz.y > 1.0:
-			var sc := maxf(size.x / tsz.x, size.y / tsz.y)
+			var breath := 1.045 + 0.014 * sin(_phase * 0.45)
+			var sc := maxf(w / tsz.x, h / tsz.y) * breath
 			var dst_sz := tsz * sc
-			var dst_pos := (size - dst_sz) * 0.5
-			draw_texture_rect(_custom_tex, Rect2(dst_pos, dst_sz), false, Color(0.82, 0.88, 0.92, 1.0))
-			_draw_glows()
-			_draw_vignette()
-			return
-	_draw_gradient()
-	_draw_grid()
-	_draw_glows()
-	_draw_factory()
-	_draw_gears()
-	_draw_ghost()
+			var shift := Vector2(-par.x * 16.0, -par.y * 10.0)
+			var dst_pos := (size - dst_sz) * 0.5 + shift
+			draw_texture_rect(_custom_tex, Rect2(dst_pos, dst_sz), false, Color(0.84, 0.80, 0.86, 1.0))
+	else:
+		_draw_fallback_gradient()
+
+	# 2. 原画点亮活态光效：金色脉冲星环 + 塔顶锻铁火星 + 中央鬼晶祭坛呼吸幽光
+	_draw_magic_rings(par)
+	_draw_scene_accents(par)
+
+	# 3. 非重复活态角色层：让整个地下工场真正动起来且绝不与原画重影！
+	_draw_living_cast(par)
+
+	# 4. 上升的金色星芒余烬与幽青魂火粒子
+	_draw_sparks(par)
+
+	# 5. 柔和哥特暖紫暗角与中央微光压暗（托起鎏金大标题）
 	_draw_vignette()
 
 
-func _draw_gradient() -> void:
-	var bands := 64
-	var h := size.y / float(bands)
+func _draw_fallback_gradient() -> void:
+	var bands := 48
+	var bh := size.y / float(bands)
 	for i in bands:
 		var t := float(i) / float(bands - 1)
-		var c := Color(0.030, 0.060, 0.085).lerp(Color(0.004, 0.010, 0.018), t)
-		draw_rect(Rect2(0.0, h * float(i), size.x, h + 1.0), c, true)
+		var c := Color(0.11, 0.08, 0.16).lerp(Color(0.05, 0.04, 0.08), t)
+		draw_rect(Rect2(0.0, bh * float(i), size.x, bh + 1.0), c, true)
 
 
-func _draw_grid() -> void:
-	var offset := fmod(_phase * 7.0, GRID_SPACING)
-	var col := Color(Palette.BORDER.r, Palette.BORDER.g, Palette.BORDER.b, GRID_ALPHA)
-	var x := -GRID_SPACING + offset
-	while x <= size.x + GRID_SPACING:
-		draw_line(Vector2(x, 0.0), Vector2(x, size.y), col, 1.0)
-		x += GRID_SPACING
-	var y := -GRID_SPACING + offset * 0.6
-	while y <= size.y + GRID_SPACING:
-		draw_line(Vector2(0.0, y), Vector2(size.x, y), col, 1.0)
-		y += GRID_SPACING
+func _draw_magic_rings(par: Vector2) -> void:
+	var center := Vector2(size.x * 0.50, size.y * 0.57) - par * Vector2(18.0, 11.0)
+	var rx := size.x * 0.375
+	var ry := size.y * 0.255
+	var pulse := 0.5 + 0.5 * sin(_phase * 2.1)
+
+	# 扩张金白脉冲波
+	var wave_t := fmod(_phase * 0.40, 1.0)
+	var wrx := rx * (0.38 + wave_t * 0.82)
+	var wry := ry * (0.38 + wave_t * 0.82)
+	var wa := (1.0 - wave_t) * 0.36
+	_draw_ellipse(center, wrx, wry, Color(1.0, 0.88, 0.52, wa), 2.6)
+
+	# 常驻鎏金星环与旋转星芒点
+	_draw_ellipse(center, rx, ry, Color(1.0, 0.85, 0.46, 0.20 + 0.10 * pulse), 3.6)
+	_draw_ellipse(center, rx * 0.96, ry * 0.96, Color(1.0, 0.96, 0.80, 0.16 + 0.08 * pulse), 1.4)
+	for k in 20:
+		var a := _phase * 0.28 + TAU * float(k) / 20.0
+		var pt := center + Vector2(cos(a) * rx, sin(a) * ry)
+		var glow := 0.5 + 0.5 * sin(_phase * 4.2 + float(k) * 1.3)
+		var sz := 2.4 + 2.4 * glow
+		draw_circle(pt, sz * 2.0, Color(1.0, 0.84, 0.42, 0.18 * glow))
+		draw_circle(pt, sz * 0.75, Color(1.0, 0.98, 0.88, 0.78 * glow))
 
 
-func _draw_glows() -> void:
-	for spot in _spots:
-		var anchor: Vector2 = spot["anchor"]
-		var radius: float = spot["radius"]
-		var speed: float = spot["speed"]
-		var ph: float = spot["phase"]
-		var tint: Color = Palette.WARN if bool(spot["alternate"]) else Palette.ACCENT
-		var drift := Vector2(sin(_phase * speed + ph), cos(_phase * speed * 0.7 + ph)) * 46.0
-		var center := anchor * size + drift
-		var breath := 1.0 + 0.16 * sin(_phase * 0.3 * speed + ph)
-		var r := maxf(size.x, size.y) * radius * breath
-		draw_circle(center, r, Color(tint.r, tint.g, tint.b, 0.075))
-		draw_circle(center, r * 0.55, Color(tint.r, tint.g, tint.b, 0.055))
-		draw_circle(center, r * 0.22, Color(tint.r, tint.g, tint.b, 0.045))
-
-
-func _draw_factory() -> void:
+func _draw_scene_accents(par: Vector2) -> void:
 	var w := size.x
 	var h := size.y
-	var ground := h * 0.80
-	# 远景厂房剪影：先画后排，再画前排，形成纵深。
-	var back := Rect2(w * 0.02, ground - h * 0.16, w * 0.96, h * 0.16)
-	_block(back, Color(0.020, 0.040, 0.055, 0.85), Color(0.10, 0.20, 0.24, 0.55), 4, 0.25)
-	var front := Rect2(w * 0.10, ground - h * 0.30, w * 0.52, h * 0.30)
-	_block(front, Color(0.024, 0.048, 0.062, 0.96), Color(0.14, 0.30, 0.33, 0.65), 3, 0.45)
-	# 前脸窗户：一部分亮着。
-	var rows := 3
-	var bays := 6
-	for r in rows:
-		var y := front.position.y + front.size.y * (0.22 + 0.24 * float(r))
-		for b in bays:
-			var x := front.position.x + front.size.x * (0.06 + 0.155 * float(b))
-			var lit := _rand(r * 11 + b, 4.0) > 0.42
-			var c := Color(Palette.ACCENT.r, Palette.ACCENT.g, Palette.ACCENT.b, 0.55 if lit else 0.08)
-			draw_rect(Rect2(x, y, front.size.x * 0.085, front.size.y * 0.12), c, true)
-	# 管道与地面线。
-	draw_line(Vector2(0.0, ground), Vector2(w, ground), Color(Palette.ACCENT.r, Palette.ACCENT.g, Palette.ACCENT.b, 0.35), 2.0)
-	draw_line(Vector2(w * 0.62, front.position.y + h * 0.02), Vector2(w * 0.62, ground), Color(0.20, 0.42, 0.44, 0.45), 3.0)
-	draw_line(Vector2(w * 0.62, ground - h * 0.05), Vector2(w * 0.95, ground - h * 0.05), Color(0.20, 0.42, 0.44, 0.45), 3.0)
-	# 地面透视格。
-	var gx := 0.0
-	while gx <= w:
-		draw_line(Vector2(gx, ground), Vector2(w * 0.5 + (gx - w * 0.5) * 1.15, h), Color(Palette.BORDER.r, Palette.BORDER.g, Palette.BORDER.b, 0.18), 1.0)
-		gx += 54.0
+	var s := minf(w / 1280.0, h / 720.0)
+	var shift := -par * Vector2(16.0, 10.0)
+
+	# 塔顶打铁锤砸击火星（与原画塔顶铁砧位置严丝合缝）
+	var anvil := Vector2(w * 0.503, h * 0.265) + shift
+	var hc := fmod(_phase * 0.65, 1.0)
+	var flash := exp(-pow((hc - 0.18) * 10.0, 2.0))
+	if flash > 0.04:
+		draw_circle(anvil, (26.0 + (1.0 - flash) * 32.0) * s, Color(1.0, 0.84, 0.36, 0.28 * flash))
+		draw_circle(anvil, 12.0 * s, Color(1.0, 0.97, 0.82, 0.68 * flash))
+	for i in 8:
+		var st := fmod(_phase * 0.95 + float(i) * 0.125, 1.0)
+		var ang := -PI * 0.85 + float(i) * 0.34
+		var dist := (10.0 + st * 72.0) * s
+		var grav := st * st * 48.0 * s
+		var p := anvil + Vector2(cos(ang) * dist, sin(ang) * dist * 0.65 + grav)
+		var a := (1.0 - st) * 0.88
+		draw_circle(p, (3.2 - st * 1.8) * s, Color(1.0, 0.90, 0.48, a))
+
+	# 中央祭坛鬼晶环的律动幽青光斑
+	var altar := Vector2(w * 0.502, h * 0.485) + shift
+	for k in 8:
+		var ang := TAU * float(k) / 8.0 + _phase * 0.12
+		var cp := altar + Vector2(cos(ang) * 58.0 * s, sin(ang) * 26.0 * s)
+		var g := 0.45 + 0.55 * sin(_phase * 3.2 + float(k) * 0.9)
+		draw_circle(cp, (12.0 + 4.0 * g) * s, Color(0.32, 0.96, 0.88, 0.14 * g))
 
 
-## 一栋带锯齿屋顶 + 烟囱 + 烟的厂房。
-func _block(rect: Rect2, body: Color, trim: Color, chimneys: int, smoke: float) -> void:
-	draw_rect(rect, body, true)
-	var tooth := maxf(rect.size.x / 14.0, 10.0)
-	var x := rect.position.x
-	while x < rect.end.x - tooth * 0.5:
-		var peak := Vector2(x + tooth * 0.5, rect.position.y - tooth * 0.55)
-		draw_line(Vector2(x, rect.position.y), peak, trim, 1.5)
-		draw_line(peak, Vector2(minf(x + tooth, rect.end.x), rect.position.y), trim, 1.5)
-		x += tooth
-	draw_line(Vector2(rect.position.x, rect.position.y), Vector2(rect.end.x, rect.position.y), trim, 1.5)
-	for c in chimneys:
-		var step := rect.size.x / float(chimneys + 1)
-		var cx := rect.position.x + step * float(c + 1)
-		var ch := rect.size.y * (0.42 + _rand(c, 7.0) * 0.26)
-		var cw := maxf(rect.size.x * 0.035, 5.0)
-		draw_rect(Rect2(cx - cw * 0.5, rect.position.y - ch, cw, ch), body, true)
-		draw_rect(Rect2(cx - cw * 0.5, rect.position.y - ch, cw, 2.0), trim, true)
-		for p in 4:
-			var t := fmod(_phase * 0.22 + float(p) * 0.25 + _rand(c, float(p) + 2.0), 1.0)
-			var drift := sin(t * 5.0 + float(c)) * cw * 1.5
-			var rr := cw * (0.45 + t * 0.9)
-			draw_circle(
-				Vector2(cx + drift, rect.position.y - ch - t * rect.size.y * 0.55),
-				rr, Color(0.55, 0.75, 0.78, smoke * (1.0 - t) * 0.20))
+func _draw_ellipse(center: Vector2, rx: float, ry: float, col: Color, width: float) -> void:
+	var segs := 64
+	var pts := PackedVector2Array()
+	pts.resize(segs + 1)
+	for i in segs + 1:
+		var a := TAU * float(i) / float(segs)
+		pts[i] = center + Vector2(cos(a) * rx, sin(a) * ry)
+	draw_polyline(pts, col, width, true)
 
 
-func _draw_gears() -> void:
-	_gear(Vector2(size.x * 0.82, size.y * 0.40), minf(size.x, size.y) * 0.085, Color(0.30, 0.82, 0.75, 0.34), 1.0)
-	_gear(Vector2(size.x * 0.90, size.y * 0.52), minf(size.x, size.y) * 0.052, Color(1.0, 0.70, 0.33, 0.28), -1.4)
+func _draw_living_cast(par: Vector2) -> void:
+	var h := size.y
+	var w := size.x
+	var s := minf(w / 1280.0, h / 720.0)
+
+	# 1) 外围深窟游荡的活态暗影小魅（原画外圈阴影区域，完全不重影！）
+	if _actors.has("fast"):
+		var f_pos := Vector2(w * 0.145 + cos(_phase * 1.7) * 26.0 * s, h * 0.28 + sin(_phase * 2.6) * 14.0 * s) - par * Vector2(18.0, 11.0)
+		_draw_sprite(_actors["fast"], f_pos, 102.0 * s, -0.08 + sin(_phase * 4.0) * 0.10, Vector2.ONE, Color(1, 1, 1, 0.92))
+	if _actors.has("enemy"):
+		var e_pos := Vector2(w * 0.865 + sin(_phase * 1.3) * 18.0 * s, h * 0.74 + cos(_phase * 2.0) * 11.0 * s) - par * Vector2(22.0, 14.0)
+		_draw_sprite(_actors["enemy"], e_pos, 112.0 * s, sin(_phase * 2.2) * 0.08, Vector2.ONE, Color(1, 1, 1, 0.92))
+
+	# 2) 右上石拱门游弋的接力灯笼鬼 + 左上高廊摇曳的摆锤鬼（原画未画出的伙伴，为画面添动态生气）
+	if _actors.has("relay"):
+		var rp := Vector2(w * 0.835 + sin(_phase * 1.05) * 12.0 * s, h * 0.30 + cos(_phase * 1.9) * 10.0 * s) - par * Vector2(16.0, 10.0)
+		var rg := 0.55 + 0.45 * sin(_phase * 3.0)
+		draw_circle(rp, (58.0 + 10.0 * rg) * s, Color(0.55, 0.48, 0.98, 0.14 * rg))
+		_draw_sprite(_actors["relay"], rp, 122.0 * s, sin(_phase * 1.5) * 0.06, Vector2.ONE, Color(1, 1, 1, 0.94))
+	if _actors.has("pendulum"):
+		var pp := Vector2(w * 0.265, h * 0.18 + sin(_phase * 1.4) * 5.0 * s) - par * Vector2(14.0, 9.0)
+		_draw_sprite(_actors["pendulum"], pp, 104.0 * s, sin(_phase * 2.2) * 0.14, Vector2.ONE, Color(1, 1, 1, 0.88))
+
+	# 3) 沿着原画下方幽青传送带循环滚过的发光鬼晶流（3 颗灵面鬼晶）
+	if _actors.has("crystal"):
+		for ci in 3:
+			var ct := fmod(_phase * 0.24 + float(ci) / 3.0, 1.0)
+			var cx := lerpf(w * 0.515, w * 0.655, ct) - par.x * 18.0
+			var cy := lerpf(h * 0.855, h * 0.745, ct) - par.y * 11.0 + sin(_phase * 4.0 + float(ci)) * 2.0 * s
+			var ca := sin(ct * PI)
+			draw_circle(Vector2(cx, cy), 22.0 * s, Color(0.32, 0.96, 0.86, 0.24 * ca))
+			_draw_sprite(_actors["crystal"], Vector2(cx, cy), 46.0 * s, sin(_phase * 3.0 + float(ci)) * 0.05, Vector2.ONE, Color(1, 1, 1, ca))
+
+	# 4) 左下角前景主角：萌萌齿轮小幽灵（柔光羽化覆盖原画静态位置，赋予 8 字漂浮与强前景视差！）
+	if _actors.has("player"):
+		var bob_x := sin(_phase * 1.15) * 10.0 * s
+		var bob_y := sin(_phase * 2.3) * 10.0 * s
+		var base_fg := Vector2(w * 0.170, h * 0.775) - par * Vector2(16.0, 10.0)
+		# 多层柔边暗紫羽化光晕，无硬圆边，自然托起前景活态小幽灵
+		for ring_i in 5:
+			var rf := 1.0 - float(ring_i) * 0.16
+			draw_circle(base_fg, 128.0 * rf * s, Color(0.055, 0.040, 0.085, 0.18))
+		var pp_fg := base_fg + Vector2(bob_x, bob_y) - par * Vector2(18.0, 11.0)
+		var halo_r := (96.0 + 10.0 * sin(_phase * 2.6)) * s
+		draw_circle(pp_fg, halo_r, Color(0.35, 0.94, 0.86, 0.08))
+		draw_circle(pp_fg, halo_r * 0.62, Color(0.55, 0.98, 0.92, 0.09))
+		_draw_sprite(_actors["player"], pp_fg, 206.0 * s, sin(_phase * 1.6) * 0.075, Vector2.ONE, Color.WHITE)
 
 
-func _gear(center: Vector2, radius: float, tint: Color, dir: float) -> void:
-	var spin := _phase * 0.22 * dir
-	draw_arc(center, radius, 0.0, TAU, 40, tint, 2.0, true)
-	draw_arc(center, radius * 0.62, 0.0, TAU, 32, Color(tint.r, tint.g, tint.b, tint.a * 0.7), 1.5, true)
-	for tooth in 12:
-		var a := spin + float(tooth) * TAU / 12.0
-		var d := Vector2(cos(a), sin(a))
-		draw_line(center + d * radius * 0.96, center + d * radius * 1.20, tint, 2.5)
-	draw_circle(center, radius * 0.15, tint)
+func _draw_sprite(tex: Texture2D, pos: Vector2, height_px: float, rot: float, sc: Vector2, tint: Color) -> void:
+	if tex == null:
+		return
+	var tsz := tex.get_size()
+	if tsz.x < 1.0 or tsz.y < 1.0:
+		return
+	var aspect := tsz.x / tsz.y
+	var draw_sz := Vector2(height_px * aspect, height_px)
+	draw_set_transform(pos, rot, sc)
+	draw_texture_rect(tex, Rect2(-draw_sz * 0.5, draw_sz), false, tint)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
-func _draw_ghost() -> void:
-	# 一只很大的、几乎融进背景的幽灵，站在厂房前。
-	var c := Vector2(size.x * 0.72, size.y * 0.52 + sin(_phase * 0.8) * 6.0)
-	var r := minf(size.x, size.y) * 0.075
-	draw_circle(c, r * 2.6, Color(0.55, 0.86, 1.0, 0.018))
-	draw_circle(c, r * 1.7, Color(0.55, 0.86, 1.0, 0.028))
-	draw_circle(c, r, Color(0.62, 0.90, 1.0, 0.12))
-	for i in 3:
-		var off := (float(i) - 1.0) * r * 0.55
-		var wave := sin(_phase * 1.6 + float(i)) * r * 0.18
-		draw_line(Vector2(c.x + off, c.y + r * 0.6),
-			Vector2(c.x + off + wave, c.y + r * 1.7),
-			Color(0.55, 0.86, 1.0, 0.10), maxf(r * 0.20, 1.0))
-	draw_circle(c + Vector2(-r * 0.30, -r * 0.10), r * 0.11, Color(0.01, 0.02, 0.03, 0.45))
-	draw_circle(c + Vector2(r * 0.30, -r * 0.10), r * 0.11, Color(0.01, 0.02, 0.03, 0.45))
+func _draw_sparks(par: Vector2) -> void:
+	for sp in _sparks:
+		var t := fmod(float(sp["y"]) - _phase * float(sp["speed"]) + 10.0, 1.0)
+		var x := float(sp["x"]) * size.x + sin(_phase * 1.8 + float(sp["ph"])) * float(sp["sway"]) - par.x * 12.0
+		var y := t * size.y - par.y * 8.0
+		var fade := sin(t * PI)
+		var tw := 0.55 + 0.45 * sin(_phase * 4.5 + float(sp["ph"]))
+		var r := float(sp["r"]) * (0.7 + 0.5 * tw)
+		var col := Color(0.42, 0.96, 0.88, 0.72 * fade) if bool(sp["cyan"]) else Color(1.0, 0.88, 0.52, 0.78 * fade)
+		draw_circle(Vector2(x, y), r * 1.8, Color(col.r, col.g, col.b, col.a * 0.25))
+		draw_circle(Vector2(x, y), r * 0.7, col)
 
 
 func _draw_vignette() -> void:
-	var depth := minf(size.x, size.y) * VIGNETTE_DEPTH
-	var bands := 14
+	var depth := minf(size.x, size.y) * 0.20
+	var bands := 10
 	for i in bands:
 		var t := float(i) / float(bands)
-		var alpha := 0.30 * (1.0 - t)
+		var alpha := 0.24 * (1.0 - t)
 		var inset := depth * t
-		draw_rect(Rect2(0.0, 0.0, size.x, inset), Color(0, 0, 0, alpha), true)
-		draw_rect(Rect2(0.0, size.y - inset, size.x, inset), Color(0, 0, 0, alpha), true)
-		draw_rect(Rect2(0.0, 0.0, inset, size.y), Color(0, 0, 0, alpha), true)
-		draw_rect(Rect2(size.x - inset, 0.0, inset, size.y), Color(0, 0, 0, alpha), true)
-	# 左侧压暗，保证标题与说明可读。
-	var left := size.x * 0.46
-	for i in 8:
-		var t := float(i) / 8.0
-		draw_rect(Rect2(0.0, 0.0, left * (1.0 - t * 0.5), size.y),
-			Color(0.004, 0.010, 0.018, 0.055), true)
-
-
-static func _rand(index: int, salt: float = 0.0) -> float:
-	return absf(fmod(sin(float(index) * 12.9898 + salt * 78.233) * 43758.5453, 1.0))
+		draw_rect(Rect2(0.0, 0.0, size.x, inset), Color(0.05, 0.03, 0.07, alpha), true)
+		draw_rect(Rect2(0.0, size.y - inset, size.x, inset), Color(0.05, 0.03, 0.07, alpha), true)
+		draw_rect(Rect2(0.0, 0.0, inset, size.y), Color(0.05, 0.03, 0.07, alpha), true)
+		draw_rect(Rect2(size.x - inset, 0.0, inset, size.y), Color(0.05, 0.03, 0.07, alpha), true)
+	# 中央标题区柔和暗晕，确保鎏金大标题清晰可读且不破坏整体光影
+	var sc_c := Vector2(size.x * 0.5, size.y * 0.50)
+	var sr := minf(size.x, size.y) * 0.34
+	draw_circle(sc_c, sr, Color(0.05, 0.03, 0.08, 0.22))
+	draw_circle(sc_c, sr * 0.65, Color(0.04, 0.025, 0.07, 0.24))

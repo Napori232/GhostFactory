@@ -11,6 +11,7 @@ var _players: Array = []
 var _ambient_player: AudioStreamPlayer
 var _next: int = 0
 var _pulse_gate: int = 0
+var _charge_gate: int = 0
 var _muted: bool = false
 var _volume_linear: float = 0.8
 
@@ -72,6 +73,7 @@ func Bind(sim: Sim) -> void:
 	sim.events.Rotated.connect(func(_kind: String, _id: int, _cell: Vector2i, _f: int): Play("rotate", -9.0))
 	sim.events.CrystalHeld.connect(func(_id: int, _ok: bool): Play("pickup", -9.0))
 	sim.events.CrystalInserted.connect(func(_m: int, _c: int): Play("insert", -5.0))
+	sim.events.CrystalCharged.connect(_on_crystal_charged)
 	sim.events.SwapperWorked.connect(func(_s: int, _m: int, _c: int): Play("insert", -9.0))
 	sim.events.BeltDelivered.connect(func(_b: int, _c: int): Play("belt", -22.0))
 	sim.events.TerritoryExpanded.connect(func(_r: Rect2i, _a: int): Play("expand", -4.0))
@@ -82,6 +84,29 @@ func Bind(sim: Sim) -> void:
 	sim.events.RunFailed.connect(func(_reason: String): Play("fail", -2.0, 1.0))
 	sim.events.RunCleared.connect(func(): Play("win", -2.0, 1.0))
 	sim.events.ResonanceBurst.connect(func(_pos: Vector2, _amp: float, _radius: float): Play("resonance", -2.0, 1.0))
+	_bind_optional(sim.events, "EnemyBountyEarned", func(_id: int, _pos: Vector2, _amt: int, _boss: bool): Play("coin", -7.0, 0.96 + randf() * 0.14))
+	_bind_optional(sim.events, "UpgradePurchased", func(): Play("upgrade", -5.0, 1.0))
+	_bind_optional(sim.events, "TierAdvanced", func(): Play("tier_up", -4.0, 1.0))
+	_bind_optional(sim.events, "LayersExpanded", func(): Play("tier_up", -4.0, 1.12))
+
+
+func _bind_optional(emitter: Object, sig_name: String, cb: Callable) -> void:
+	if emitter == null or not emitter.has_signal(sig_name):
+		return
+	var target_args := cb.get_argument_count()
+	var sig_args := -1
+	for s in emitter.get_signal_list():
+		if String(s.get("name", "")) == sig_name:
+			sig_args = (s.get("args", []) as Array).size()
+			break
+	if sig_args < 0:
+		return
+	if target_args == 0 and sig_args > 0:
+		emitter.connect(sig_name, cb.unbind(sig_args))
+	elif target_args == sig_args:
+		emitter.connect(sig_name, cb)
+	elif target_args < sig_args:
+		emitter.connect(sig_name, cb.unbind(sig_args - target_args))
 
 
 ## 播放一个音效。volume_db 为相对音量，pitch 用于轻微随机化。
@@ -103,6 +128,14 @@ func _on_pulse(_ghost_id: int, _pos: Vector2, _amplitude: float, period: float) 
 	_pulse_gate = 2
 	var pitch := clampf(2.0 / maxf(0.5, period), 0.72, 1.35)
 	Play("pulse", -15.0, pitch)
+
+
+func _on_crystal_charged(_ghost_id: int, _crystal_id: int, _from_pos: Vector2, _to_pos: Vector2, _amount: float) -> void:
+	_charge_gate -= 1
+	if _charge_gate > 0:
+		return
+	_charge_gate = 2
+	Play("charge", -16.0, 0.94 + randf() * 0.18)
 
 
 func _on_enemy_killed(_id: int, _pos: Vector2, by_clear: bool) -> void:
@@ -129,6 +162,9 @@ func _build_streams() -> void:
 	_streams["insert"] = _tone(0.07, 680.0, 900.0, 2, 0.20, 0.0, 2.0)
 	_streams["strike"] = _tone(0.20, 340.0, 95.0, 2, 0.34, 0.22, 2.0)
 	_streams["belt"] = _tone(0.045, 420.0, 520.0, 1, 0.09, 0.30, 3.2)
+	_streams["belt_place"] = _tone(0.065, 360.0, 560.0, 2, 0.22, 0.08, 3.0)
+	_streams["charge"] = _tone(0.09, 880.0, 1320.0, 0, 0.16, 0.0, 2.8)
+	_streams["loop_closed"] = _arpeggio(0.58, [392.0, 493.88, 587.33, 783.99, 987.77], 0.075)
 	_streams["enemy_die"] = _tone(0.16, 380.0, 120.0, 0, 0.22, 0.72, 2.2)
 	_streams["breach"] = _tone(0.26, 150.0, 68.0, 1, 0.22, 0.30, 1.4)
 	_streams["wave"] = _tone(0.70, 58.0, 92.0, 0, 0.28, 0.0, 1.2)
@@ -140,6 +176,9 @@ func _build_streams() -> void:
 	_streams["discover"] = _arpeggio(0.65, [392.0, 494.0, 587.0, 784.0], 0.13)
 	_streams["ui_click"] = _tone(0.04, 640.0, 520.0, 0, 0.12, 0.0, 3.5)
 	_streams["win"] = _arpeggio(0.9, [262.0, 330.0, 392.0, 523.0], 0.16)
+	_streams["coin"] = _arpeggio(0.22, [1174.66, 1567.98], 0.065)
+	_streams["upgrade"] = _arpeggio(0.46, [392.0, 493.88, 587.33, 783.99], 0.085)
+	_streams["tier_up"] = _chord(0.85, [261.63, 392.0, 523.25, 659.25, 783.99], 0.24, 1.25)
 	_streams["ambient"] = _ambient_drone(4.0)
 	# 若 Assets/Art/audio/<name>.wav|.ogg|.mp3 存在，自动用正式音频覆盖程序化合成音
 	for sfx_name in _streams.keys():

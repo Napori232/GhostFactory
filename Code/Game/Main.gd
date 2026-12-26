@@ -27,6 +27,7 @@ var _crystal_drag_from: Vector2i = INVALID_CELL
 var _crystal_drag_layer: int = 0
 var _belt_drag_last: Vector2i = INVALID_CELL
 var _belt_drag_layer: int = 0
+var _belt_drag_combo: int = 0
 var _rmb_down: bool = false
 var _rmb_dragging: bool = false
 var _rmb_drag_dist: float = 0.0
@@ -55,6 +56,8 @@ var _counted_waves: Dictionary = {}
 var _tut_active := false
 var _tut_step := -1
 var _tut_pulse_seen := false
+var _tut_practice_spawned := false
+var _tut_respawn_t := 0.0
 var _tut_last_sig := ""
 var _tut_last_tasks_sig := ""
 
@@ -65,16 +68,18 @@ func _ready() -> void:
 	_save = SaveService.new()
 	_meta = _save.LoadMeta()
 	var requested := ""
-	# --level=xx 只在首次启动时生效；从开始界面点卡 / 下一夜 / 重开后重载，以 GameSession 为准，
-	# 否则开发用的 --level 或存档里的旧 current_level 会把刚选的夜覆盖回去。
+	# 始终以「inc 增量立体城邦工场」为唯一默认入口；仅在显式传 --level=XX 且数据存在时允许切换。
 	if GameSession.autostart:
-		if GameSession.current_level.is_empty():
-			GameSession.current_level = String(_meta.get("current_level", "01"))
+		if GameSession.current_level.is_empty() or GameData.Level(GameSession.current_level).is_empty():
+			GameSession.current_level = "inc"
 	else:
 		requested = _requested_level()
-		GameSession.current_level = requested if not requested.is_empty() else String(_meta.get("current_level", "01"))
+		if not requested.is_empty() and not GameData.Level(requested).is_empty():
+			GameSession.current_level = requested
+		else:
+			GameSession.current_level = "inc"
 	if GameData.Level(GameSession.current_level).is_empty():
-		GameSession.current_level = "01"
+		GameSession.current_level = "inc"
 	var requested_mod := _requested_modifier()
 	if not requested_mod.is_empty():
 		GameSession.modifier_id = requested_mod
@@ -94,6 +99,11 @@ func _ready() -> void:
 	sim.events.CrystalInserted.connect(_on_tut_inserted)
 	sim.events.GhostPulse.connect(_on_tut_pulse)
 	sim.events.WaveCleared.connect(_on_tut_wave_cleared)
+	sim.events.EnemyKilled.connect(_on_tut_enemy_killed)
+	sim.events.UpgradePurchased.connect(_on_tut_upgrade_purchased)
+	sim.events.TierBossSummoned.connect(_on_tut_boss_summoned)
+	sim.events.TierAdvanced.connect(_on_tut_tier_advanced)
+	sim.events.BlueprintsUnlocked.connect(func(_ids: Array): sfx.Play("discover", -5.0))
 	sim.events.Built.connect(_on_structure_changed)
 	sim.events.Removed.connect(_on_structure_changed_removed)
 	sim.events.Moved.connect(_on_structure_moved)
@@ -117,11 +127,12 @@ func _ready() -> void:
 	_connect_hud()
 	_setup_hotkeys()
 	sim.events.TerritoryExpanded.connect(func(_rect: Rect2i, _n: int): rig.RebindLimits(sim.grid))
+	sim.events.LayersExpanded.connect(_on_layers_expanded)
+	sim.events.TierAdvanced.connect(_on_tier_advanced)
 	sfx.Bind(sim)
 
-	# 常规玩家游玩时：默认进入「试机实验阶段」+ 清晰「上帝俯视」布局视角，
-	# 一开局就能看清发光行进路线、全图网格与机关关系；按 Tab/G 随时切第一人称近观机械细节。
-	if not _has_dev_arg():
+	# 常规玩家游玩时：经典夜默认进入「试机实验阶段」；增量城邦模式直接流动刷魅启动循环。
+	if not _has_dev_arg() and not sim.incremental:
 		sim.SetPrepHold(true)
 
 	sim.SetPaused(true)
@@ -134,13 +145,13 @@ func _ready() -> void:
 		GameSession.autostart = false
 		sim.SetPaused(false)
 		hud.HideIntro()
-		_start_tutorial()
+		_start_tutorial(0)
 	elif GameSession.autostart:
 		GameSession.autostart = false
 		sim.SetPaused(false)
 		hud.HideIntro()
-		if not cli_debug and not bool(_meta.get("tutorial_done", false)):
-			_start_tutorial()
+		if not _has_dev_arg() and not cli_debug and not GameSession.debug_mode and not bool(_meta.get("tutorial_done", false)):
+			_start_tutorial(0)
 	else:
 		hud.ShowIntro()
 	if GameSession.debug_mode:
@@ -187,6 +198,7 @@ func _process(delta: float) -> void:
 		_crystal_drag_from = INVALID_CELL
 	if _belt_drag_last != INVALID_CELL and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 		_belt_drag_last = INVALID_CELL
+		_belt_drag_combo = 0
 	if _dismantle_dragging and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 		_finish_dismantle_drag()
 	if (_rmb_down or _rmb_dragging) and (not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or hud.IsIntroVisible() or hud.IsModalOpen() or not rig.IsEye()):
@@ -302,7 +314,13 @@ func _unhandled_input(event: InputEvent) -> void:
 					_toggle_speed()
 			KEY_F:
 				if not hud.IsIntroVisible() and not hud.IsModalOpen():
-					_skip_prep()
+					if sim.incremental:
+						_on_summon_boss()
+					else:
+						_skip_prep()
+			KEY_K:
+				if sim.incremental and not hud.IsIntroVisible() and not hud.IsModalOpen():
+					hud.ToggleUpgradePanel()
 			KEY_R:
 				if not hud.IsIntroVisible() and not hud.IsModalOpen():
 					if _drag_from != INVALID_CELL:
@@ -406,6 +424,7 @@ func _on_primary_press(screen_pos: Vector2) -> void:
 			if int(bdef.get("vertical", 0)) == 0:
 				_belt_drag_last = cell
 				_belt_drag_layer = layer
+				_belt_drag_combo = 1
 		return
 	var entry := sim.CellEntity(cell, layer)
 	if entry.is_empty():
@@ -447,6 +466,7 @@ func _on_eye_primary_press(screen_pos: Vector2) -> void:
 			if int(bdef.get("vertical", 0)) == 0:
 				_belt_drag_last = build_cell
 				_belt_drag_layer = build_layer
+				_belt_drag_combo = 1
 		return
 	var pick := _pick_3d(screen_pos)
 	var cell: Vector2i = pick["cell"]
@@ -483,6 +503,7 @@ func _on_primary_release(screen_pos: Vector2) -> void:
 		return
 	if _belt_drag_last != INVALID_CELL:
 		_belt_drag_last = INVALID_CELL
+		_belt_drag_combo = 0
 		return
 	if _crystal_drag_from != INVALID_CELL:
 		var from_c := _crystal_drag_from
@@ -528,6 +549,12 @@ func _click_at(cell: Vector2i, layer: int = 0) -> void:
 			var dr := sim.DropHeld(cell, layer)
 			if bool(dr.get("ok", false)):
 				sfx.Play("drop", -9.0)
+				if kind_held == Sim.KIND_BELT:
+					var binfo := sim.BeltLoopInfo(int(entry.get("id", -1)))
+					if bool(binfo.get("closed", false)) and int(binfo.get("mech_count", 0)) > 0:
+						world.PlayLoopClosedFx(binfo["ids"], int(binfo["layer"]))
+						sfx.Play("loop_closed", -6.0, 1.08)
+						hud.ShowToast("✦ 鬼晶入轨！永动闭环全速运转")
 			else:
 				_report(dr, "这里放不下")
 		elif kind_held == Sim.KIND_MECH:
@@ -555,12 +582,14 @@ func _click_at(cell: Vector2i, layer: int = 0) -> void:
 		var result := sim.Build(pending_kind, pending_type, cell, pending_facing, build_layer)
 		if bool(result.get("ok", false)):
 			var built_l := int(result.get("layer", build_layer))
-			if pending_kind == Sim.KIND_DECK:
-				hud.ShowToast("L%d 龙门机架就位（按 ] 切至该层叠放机器）" % built_l)
+			if pending_kind == Sim.KIND_BELT:
+				var built_id := int(result.get("id", -1))
+				if not _check_belt_loop_celebration(built_id) and auto_deck:
+					hud.ShowToast("L%d 自动垫架铺带" % built_l)
+			elif pending_kind == Sim.KIND_DECK:
+				hud.ShowToast("L%d 龙门机架就位" % built_l)
 			elif auto_deck:
-				hud.ShowToast("L%d 已自动垫架并造好「%s」" % [built_l, GameData.DisplayName(pending_type)])
-			else:
-				hud.ShowToast("造好了" if built_l == 0 else "L%d 造好了" % built_l)
+				hud.ShowToast("L%d 自动垫架 · %s" % [built_l, GameData.DisplayName(pending_type)])
 			if pending_kind == Sim.KIND_GHOST and _codex != null:
 				_codex.ObserveGhost(pending_type)
 		else:
@@ -664,7 +693,7 @@ func _dismantle_preview(cell: Vector2i, layer: int) -> Dictionary:
 		var id := int(entry.get("id", -1))
 		var ename := _entity_name(kind, id)
 		var cost := _entity_cost(kind, id)
-		var refund := int(floor(float(cost) * sim.config.salvage_ratio + 0.0001))
+		var refund := int(floor(float(cost) * sim.EffectiveSalvageRatio() + 0.0001))
 		if kind == Sim.KIND_CRYSTAL:
 			var c: SimCrystal = sim.crystals.get(id)
 			if c != null and c.charge > 0.0001:
@@ -685,7 +714,7 @@ func _dismantle_preview(cell: Vector2i, layer: int) -> Dictionary:
 		dk = sim.DeckAt(cell, deck_l)
 	if dk != null:
 		var blocked := sim.HasEntityAt(cell, deck_l) or (deck_l + 1 < sim.grid.max_layers and sim.DeckAt(cell, deck_l + 1) != null)
-		var dref := int(floor(float(dk.cost) * sim.config.salvage_ratio + 0.0001))
+		var dref := int(floor(float(dk.cost) * sim.EffectiveSalvageRatio() + 0.0001))
 		if blocked:
 			return {
 				"has_target": true, "ok": false, "name": "L%d 龙门机架" % deck_l, "refund": 0, "cost": dk.cost,
@@ -882,7 +911,12 @@ func _rotate_selected() -> void:
 		return
 	var r := sim.RotateEntity(_selected_cell, 1, _selected_layer)
 	if bool(r.get("ok", false)):
-		hud.ShowToast("已旋转朝向")
+		var re := sim.CellEntity(_selected_cell, _selected_layer)
+		if String(re.get("kind", "")) == Sim.KIND_BELT:
+			if not _check_belt_loop_celebration(int(re.get("id", -1))):
+				hud.ShowToast("已转向")
+		else:
+			hud.ShowToast("已转向")
 	else:
 		hud.ShowToast(_reason(String(r.get("reason", ""))))
 
@@ -892,28 +926,107 @@ func _on_hud_rotate(cell: Vector2i) -> void:
 	_rotate_selected()
 
 
-## 按住左键拖铺传送带：自动把上一格转向拖入的新格，再在新格建带子（支持在 L0/L1/L2 拖铺）。
+## 传送带闭环接通正反馈：若该传送带刚接通一条闭合环路，立即播金青谐振流光、和弦音效与清晰提示！
+func _check_belt_loop_celebration(belt_id: int) -> bool:
+	if belt_id < 0 or sim == null:
+		return false
+	var info := sim.BeltLoopInfo(belt_id)
+	if not bool(info.get("closed", false)):
+		return false
+	if world != null:
+		world.PlayLoopClosedFx(info["ids"], int(info["layer"]))
+	if sfx != null:
+		sfx.Play("loop_closed", -4.0)
+	if _shake_enabled and rig != null:
+		rig.AddShake(0.06)
+	var mechs := int(info.get("mech_count", 0))
+	var crystals := int(info.get("crystal_count", 0))
+	if mechs > 0 and crystals > 0:
+		hud.ShowToast("✦ 永动闭环已接通！自动换晶运转中")
+	elif mechs > 0:
+		hud.ShowToast("✦ 闭环已接通！丢 1 颗备用鬼晶上带即永动")
+	else:
+		hud.ShowToast("✦ 传送带闭环已接通！贴紧机关即自动供能")
+	return true
+
+
+## 按住左键一笔流畅拖铺传送带：
+##   - 支持快速滑动多格正交自动补全（绕开障碍绝不断带）；
+##   - 自动把上一格转向拖入的新格，音调逐格攀升；
+##   - 拖回已有传送带自动接驳收口，瞬间触发闭环接通庆典！
 func _continue_belt_drag(screen_pos: Vector2) -> void:
 	if pending_kind != Sim.KIND_BELT or _belt_drag_last == INVALID_CELL:
 		return
 	var pick := _pick_3d(screen_pos, _belt_drag_layer)
-	var cell: Vector2i = pick["cell"]
-	if cell == INVALID_CELL or cell == _belt_drag_last or not sim.grid.InField(cell):
+	var target: Vector2i = pick["cell"]
+	if target == INVALID_CELL or target == _belt_drag_last or not sim.grid.InField(target):
 		return
-	var delta := cell - _belt_drag_last
-	if absi(delta.x) + absi(delta.y) != 1:
-		return
-	var f := _delta_to_facing(delta)
-	pending_facing = f
-	var prev_e := sim.CellEntity(_belt_drag_last, _belt_drag_layer)
-	if String(prev_e.get("kind", "")) == Sim.KIND_BELT:
-		var pb: SimBelt = sim.belts.get(int(prev_e.get("id", -1)))
-		if pb != null and pb.facing != f:
-			sim.RotateEntity(_belt_drag_last, posmod(f - pb.facing, 4), _belt_drag_layer)
-	if not sim.HasEntityAt(cell, _belt_drag_layer):
-		var br := sim.Build(pending_kind, pending_type, cell, f, _belt_drag_layer)
-		if bool(br.get("ok", false)):
-			_belt_drag_last = cell
+	for _step in 4:
+		var delta := target - _belt_drag_last
+		if delta == Vector2i.ZERO:
+			break
+		# 选出下一个相邻正交格（优先跨度大的轴，遇阻自动改走另一条拐角边）
+		var candidates: Array[Vector2i] = []
+		if absi(delta.x) >= absi(delta.y):
+			if delta.x != 0:
+				candidates.append(Vector2i(signi(delta.x), 0))
+			if delta.y != 0:
+				candidates.append(Vector2i(0, signi(delta.y)))
+		else:
+			if delta.y != 0:
+				candidates.append(Vector2i(0, signi(delta.y)))
+			if delta.x != 0:
+				candidates.append(Vector2i(signi(delta.x), 0))
+		var stepped := false
+		for step_d in candidates:
+			var next_c := _belt_drag_last + step_d
+			if not sim.grid.InField(next_c):
+				continue
+			var f := _delta_to_facing(step_d)
+			var ne := sim.CellEntity(next_c, _belt_drag_layer)
+			var nkind := String(ne.get("kind", ""))
+			# 若拖回已有的水平传送带：把上一格转向接驳进去，一键收口闭环！
+			if nkind == Sim.KIND_BELT:
+				var nb: SimBelt = sim.belts.get(int(ne.get("id", -1)))
+				if nb != null and not nb.IsElevator():
+					var prev_e2 := sim.CellEntity(_belt_drag_last, _belt_drag_layer)
+					if String(prev_e2.get("kind", "")) == Sim.KIND_BELT:
+						var pb2: SimBelt = sim.belts.get(int(prev_e2.get("id", -1)))
+						if pb2 != null and pb2.facing != f:
+							sim.RotateEntity(_belt_drag_last, posmod(f - pb2.facing, 4), _belt_drag_layer)
+							pending_facing = f
+							if _check_belt_loop_celebration(pb2.id):
+								_belt_drag_last = INVALID_CELL
+								_belt_drag_combo = 0
+								return
+					_belt_drag_last = next_c
+					stepped = true
+					break
+				continue
+			if not ne.is_empty():
+				continue
+			# 先把上一格转向当前前进方向，再在新格建带子
+			pending_facing = f
+			var prev_e := sim.CellEntity(_belt_drag_last, _belt_drag_layer)
+			if String(prev_e.get("kind", "")) == Sim.KIND_BELT:
+				var pb: SimBelt = sim.belts.get(int(prev_e.get("id", -1)))
+				if pb != null and pb.facing != f:
+					sim.RotateEntity(_belt_drag_last, posmod(f - pb.facing, 4), _belt_drag_layer)
+			var br := sim.Build(pending_kind, pending_type, next_c, f, _belt_drag_layer)
+			if bool(br.get("ok", false)):
+				_belt_drag_last = next_c
+				_belt_drag_combo += 1
+				if sfx != null:
+					sfx.Play("belt_place", -6.0, 0.88 + float(mini(_belt_drag_combo, 10)) * 0.065)
+				var new_bid := int(br.get("id", -1))
+				if _check_belt_loop_celebration(new_bid):
+					_belt_drag_last = INVALID_CELL
+					_belt_drag_combo = 0
+					return
+				stepped = true
+				break
+		if not stepped:
+			break
 
 
 func _delta_to_facing(delta: Vector2i) -> int:
@@ -937,6 +1050,12 @@ func _place_held(cell: Vector2i, layer: int = 0) -> bool:
 		r = sim.DropHeld(cell, layer)
 		if bool(r.get("ok", false)):
 			sfx.Play("drop", -9.0)
+			if k == Sim.KIND_BELT:
+				var binfo2 := sim.BeltLoopInfo(int(entry.get("id", -1)))
+				if bool(binfo2.get("closed", false)) and int(binfo2.get("mech_count", 0)) > 0:
+					world.PlayLoopClosedFx(binfo2["ids"], int(binfo2["layer"]))
+					sfx.Play("loop_closed", -6.0, 1.08)
+					hud.ShowToast("✦ 鬼晶入轨！永动闭环全速运转")
 	elif k == Sim.KIND_MECH:
 		var m: SimMechanism = sim.mechanisms.get(int(entry.get("id", -1)))
 		if m != null and m.crystal_id >= 0:
@@ -1123,17 +1242,41 @@ func _effective_build_layer() -> int:
 	return active_layer
 
 
+func _highest_built_layer() -> int:
+	var top_l := 0
+	if sim == null:
+		return 0
+	for did in sim.decks:
+		top_l = maxi(top_l, (sim.decks[did] as SimDeck).layer)
+	for gid in sim.ghosts:
+		top_l = maxi(top_l, (sim.ghosts[gid] as SimGhost).layer)
+	for mid in sim.mechanisms:
+		top_l = maxi(top_l, (sim.mechanisms[mid] as SimMechanism).layer)
+	return top_l
+
+
 func _set_active_layer(layer: int, show_toast: bool = true) -> void:
 	if sim == null:
 		return
+	var prev_l := active_layer
 	var next_l := clampi(layer, 0, maxi(0, sim.grid.max_layers - 1))
 	active_layer = next_l
+	var auto_sliced := false
+	if sim.grid.max_layers > 1 and show_toast:
+		var top_built := _highest_built_layer()
+		if next_l < prev_l and top_built > next_l:
+			layer_slice = true
+			auto_sliced = true
+		elif next_l >= top_built and top_built > 0 and layer_slice:
+			layer_slice = false
 	world.SetActiveLayer(active_layer, layer_slice)
 	rig.SetFocusLayerHeight(sim.grid.LayerY(active_layer))
 	hud.SetLayerState(active_layer, sim.grid.max_layers, layer_slice)
 	if show_toast:
-		var lname := "L0 地面层" if active_layer == 0 else ("L%d 高架层（按 T 建龙门机架）" % active_layer)
-		hud.ShowToast("施工层切换 → %s" % lname)
+		if auto_sliced:
+			hud.ShowToast("L%d · 底层视图" % active_layer)
+		else:
+			hud.ShowToast("L%d" % active_layer)
 
 
 func _step_layer(delta: int) -> void:
@@ -1152,7 +1295,10 @@ func _toggle_layer_slice() -> void:
 	world.SetActiveLayer(active_layer, layer_slice)
 	hud.SetLayerState(active_layer, sim.grid.max_layers, layer_slice)
 	sfx.Play("ui_click", -8.0)
-	hud.ShowToast("层切透视：仅显示 L0..L%d（隐藏上层）" % active_layer if layer_slice else "层切透视已关：显示全部楼层")
+	var slice_msg := "全塔视图"
+	if layer_slice:
+		slice_msg = "仅看 L0 底层（已隐藏上层）" if active_layer == 0 else ("仅看 L0..L%d（已隐藏上层）" % active_layer)
+	hud.ShowToast(slice_msg)
 
 
 ## 建造栏快捷键来自 Data/content.json，新增内容不需要改这里。
@@ -1198,6 +1344,49 @@ func _skip_prep() -> void:
 	if bool(r.get("ok", false)):
 		sfx.Play("skip_prep", -6.0)
 		hud.ShowToast("试机结束 · 正式开波守夜！" if was_lab else "提前开波！")
+
+
+func _on_upgrade_requested(upgrade_id: String) -> void:
+	var res := sim.BuyUpgrade(upgrade_id)
+	if not bool(res.get("ok", false)):
+		var reason := String(res.get("reason", ""))
+		if reason == "max_level":
+			hud.ShowToast("该项升级已满级")
+		elif reason == "max_land":
+			hud.ShowToast("厂区已扩至最大边界")
+		elif reason == "no_budget":
+			hud.ShowToast("魂币不足，先消灭魅赚取赏金")
+		else:
+			hud.ShowToast(_reason(reason))
+		return
+	if upgrade_id == "expand_land":
+		rig.RebindLimits(sim.grid)
+	elif upgrade_id == "expand_layers":
+		_set_active_layer(active_layer, false)
+		hud.SetLayerState(active_layer, sim.grid.max_layers, layer_slice)
+		hud.ShowToast("建筑限高 → %d 层（按 ] 升层建塔）" % sim.grid.max_layers)
+	sfx.Play("discover", -7.0)
+
+
+func _on_summon_boss() -> void:
+	if sim.boss_active_id >= 0:
+		hud.ShowToast("第 %d 阶魅王正在交战中！" % sim.tier)
+		return
+	var res := sim.SummonTierBoss()
+	if not bool(res.get("ok", false)):
+		var need := maxi(0, sim.tier_goal - sim.tier_kills)
+		hud.ShowToast("还需击杀 %d 只魅才可召唤第 %d 阶魅王" % [need, sim.tier])
+		return
+	sfx.Play("wave", -3.0)
+
+
+func _on_layers_expanded(_new_max_layers: int) -> void:
+	hud.SetLayerState(active_layer, sim.grid.max_layers, layer_slice)
+
+
+func _on_tier_advanced(new_tier: int, _unlocked_ids: Array) -> void:
+	_meta["inc_best_tier"] = maxi(int(_meta.get("inc_best_tier", 1)), new_tier)
+	_save.SaveMeta(_meta)
 
 
 func _toggle_prep_hold() -> void:
@@ -1506,6 +1695,9 @@ func _update_probe_hud(cell: Vector2i, preview: Dictionary, layer: int = 0, dism
 				col = Palette.DANGER
 			hud.SetProbeText("放置预览 · " + summary, col)
 			return
+	if sim != null and sim.incremental:
+		hud.SetProbeText("")
+		return
 	var probe := sim.ProbeCell(cell, layer)
 	if not bool(probe.get("valid", false)):
 		hud.SetProbeText("")
@@ -1850,6 +2042,7 @@ func _connect_hud() -> void:
 	hud.TutorialPrevRequested.connect(_tut_prev_step)
 	hud.TutorialStepJumpRequested.connect(_tut_jump_step)
 	hud.TutorialGoNight1Requested.connect(_on_tut_go_night1)
+	hud.TutorialAutoAssistRequested.connect(_on_tut_auto_assist)
 	hud.IntroDismissed.connect(_on_intro_dismissed)
 	hud.IntroTutorialRequested.connect(_on_intro_tutorial)
 	hud.DebugToggleRequested.connect(_toggle_debug)
@@ -1866,6 +2059,8 @@ func _connect_hud() -> void:
 	hud.DismantleModeRequested.connect(func(): _set_dismantle_mode(not _dismantle_mode))
 	hud.LayerSelected.connect(func(l: int): _set_active_layer(l, true))
 	hud.LayerSliceToggled.connect(_toggle_layer_slice)
+	hud.UpgradeRequested.connect(_on_upgrade_requested)
+	hud.SummonBossRequested.connect(_on_summon_boss)
 	hud.VolumeChanged.connect(_on_volume_changed)
 	hud.MuteToggled.connect(_on_mute_toggled)
 	hud.ShakeToggled.connect(_on_shake_toggled)
@@ -1951,7 +2146,20 @@ func _shake(amount: float) -> void:
 
 
 func _on_intro_dismissed() -> void:
-	var target_lvl := String(_meta.get("current_level", String(sim.level.get("id", "01"))))
+	if sim.incremental:
+		if sim.run_state != Sim.PLAYING:
+			GameSession.current_level = String(sim.level.get("id", "inc"))
+			GameSession.autostart = true
+			Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+			get_tree().reload_current_scene()
+			return
+		hud.HideIntro()
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		sim.SetPaused(false)
+		if not _has_dev_arg() and not GameSession.debug_mode and not bool(_meta.get("tutorial_done", false)):
+			_start_tutorial(0)
+		return
+	var target_lvl := String(_meta.get("current_level", String(sim.level.get("id", "inc"))))
 	if not target_lvl.is_empty() and target_lvl != String(sim.level.get("id", "")) and not GameData.Level(target_lvl).is_empty():
 		GameSession.current_level = target_lvl
 		GameSession.autostart = true
@@ -1967,8 +2175,8 @@ func _on_intro_dismissed() -> void:
 	hud.HideIntro()
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	sim.SetPaused(false)
-	if not bool(_meta.get("tutorial_done", false)):
-		_start_tutorial()
+	if not _has_dev_arg() and not GameSession.debug_mode and not bool(_meta.get("tutorial_done", false)):
+		_start_tutorial(0)
 
 
 ## 从开始界面直接选一夜：若本局已结束、关卡或夜规有变化则重载场景并跳过开始界面直接开局。
@@ -1989,15 +2197,15 @@ func _on_level_requested(level_id: String) -> void:
 
 
 # ---------------------------------------------------------------------------
-# 7 步实战新手教程控制器（上帝俯视开局 + 传送带/装卸臂轨道闭环教学）
+# 傻瓜式 7 步「立体城邦工场」实战新手教程控制器（含一键「✦ 帮我做这一步」）
 # ---------------------------------------------------------------------------
 
 func _on_intro_tutorial() -> void:
-	GameSession.current_level = "01"
+	GameSession.current_level = "inc"
 	GameSession.modifier_id = ""
 	GameSession.autostart = true
 	GameSession.force_tutorial = true
-	_meta["current_level"] = "01"
+	_meta["current_level"] = "inc"
 	_save.SaveMeta(_meta)
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	get_tree().reload_current_scene()
@@ -2010,9 +2218,8 @@ func _on_tut_go_night1() -> void:
 func _start_tutorial(start_step: int = 0) -> void:
 	hud.HideIntro()
 	sim.SetPaused(false)
-	if sim.waves.state == SimWaves.PREP and sim.waves.next_index == 0 and not sim.prep_hold:
-		sim.SetPrepHold(true)
 	_tut_active = true
+	_tut_practice_spawned = false
 	_tut_pulse_seen = int(sim.stats.get("pulses", 0)) > 0
 	_tut_last_sig = ""
 	_tut_last_tasks_sig = ""
@@ -2026,8 +2233,38 @@ func _enter_tut_step(step: int) -> void:
 	_tut_step = clamped
 	_tut_last_sig = ""
 	_tut_last_tasks_sig = ""
-	var not_night1 := String(sim.level.get("id", "01")) != "01"
-	hud.ShowTutorialStep(_tut_step, [], "", not_night1)
+	if _tut_step < 6:
+		sim.SetPrepHold(true)
+	else:
+		sim.SetPrepHold(false)
+		sim.TutorialEnsureBossReady()
+	match _tut_step:
+		0:
+			if _first_charged_crystal() == null and not _any_powered_mech():
+				sim.RefillLabCrystals()
+		1:
+			_tut_respawn_t = 0.0
+			_ensure_tut_mech_powered()
+			if not _tut_practice_spawned or sim.enemies.is_empty():
+				_tut_practice_spawned = true
+				sim.TutorialSpawnPracticeEnemy()
+		2:
+			sim.UnlockBlueprints(["belt", "arm"])
+			if sim.economy.budget < 38:
+				sim.TutorialGrantBonus(38 - sim.economy.budget)
+		3:
+			var c3 := sim.UpgradeCost("belt_speed")
+			if c3 > 0 and sim.economy.budget < c3:
+				sim.TutorialGrantBonus(c3 - sim.economy.budget)
+		4:
+			var c4 := sim.UpgradeCost("expand_land")
+			if c4 > 0 and sim.economy.budget < c4:
+				sim.TutorialGrantBonus(c4 - sim.economy.budget)
+		5:
+			sim.UnlockBlueprints(["gantry", "elevator", "lifter"])
+			if sim.economy.budget < 22:
+				sim.TutorialGrantBonus(22 - sim.economy.budget)
+	hud.ShowTutorialStep(_tut_step, [], "", false)
 	_sync_tutorial(0.0)
 
 
@@ -2056,17 +2293,188 @@ func _tut_jump_step(step: int) -> void:
 	_enter_tut_step(step)
 
 
+## 一键「✦ 帮我做这一步」：傻瓜式自动演示并完成当前步骤，确保绝对不会卡关。
+func _on_tut_auto_assist() -> void:
+	if not _tut_active or sim == null:
+		return
+	sfx.Play("ui_click", -6.0)
+	match _tut_step:
+		0:
+			_ensure_tut_mech_powered()
+			var guard := 0
+			while int(sim.stats.get("pulses", 0)) < 1 and guard < 60:
+				sim.Step(sim.config.tick_step)
+				guard += 1
+			_tut_pulse_seen = _tut_pulse_seen or int(sim.stats.get("pulses", 0)) >= 1
+			hud.ShowToast("✦ 已帮你把亮鬼晶插进顶足机，光波开工啦！")
+		1:
+			_ensure_tut_mech_powered()
+			var epos := sim.grid.CellToWorld(Vector2i(11, 13))
+			sim.SpawnEnemy(epos, 12.0, 0.25, 1.0, false, 10, 1, 0.0)
+			hud.ShowToast("✦ 已在光圈内刷出小魅，马上炸出 +魂币！")
+		2:
+			_assist_build_automation_loop()
+			hud.ShowToast("✦ 已紧贴顶足机铺好 4 格闭合传送带并放上备用晶，永动开工！")
+		3:
+			var c3 := sim.UpgradeCost("belt_speed")
+			if c3 > 0 and sim.economy.budget < c3:
+				sim.TutorialGrantBonus(c3 - sim.economy.budget)
+			_on_upgrade_requested("belt_speed")
+			hud.ShowToast("✦ 已帮你购买【轨道超频】，传送带加速飙车啦！")
+		4:
+			var c4 := sim.UpgradeCost("expand_land")
+			if c4 > 0 and sim.economy.budget < c4:
+				sim.TutorialGrantBonus(c4 - sim.economy.budget)
+			_on_upgrade_requested("expand_land")
+			hud.ShowToast("✦ 已帮你【扩建厂区】，工场变大了一圈！")
+		5:
+			sim.UnlockBlueprints(["gantry", "elevator", "lifter"])
+			var need := sim.CostOf(Sim.KIND_DECK, "gantry") + sim.CostOf(Sim.KIND_GHOST, "waver")
+			if sim.economy.budget < need:
+				sim.TutorialGrantBonus(need - sim.economy.budget)
+			_set_active_layer(1, false)
+			var tc := _tut_upper_build_cell()
+			if tc != INVALID_CELL:
+				if sim.DeckAt(tc, 1) == null:
+					sim.Build(Sim.KIND_DECK, "gantry", tc, 0, 1)
+				if not sim.HasEntityAt(tc, 1):
+					sim.Build(Sim.KIND_GHOST, "waver", tc, 0, 1)
+			hud.ShowToast("✦ 已帮你切到 L1 二层并搭好龙门机架与翘脚鬼！")
+		6:
+			sim.SetPrepHold(false)
+			sim.TutorialEnsureBossReady()
+			_on_summon_boss()
+			hud.ShowToast("✦ 已召唤第 1 阶魅王，冲鸭！")
+	_sync_tutorial(0.0)
+
+
+func _ensure_tut_mech_powered() -> void:
+	if _any_powered_mech():
+		return
+	var target := _tutorial_unpowered_mech()
+	if target == null:
+		var pref_m := Vector2i(12, 13)
+		var me := sim.CellEntity(pref_m, 0)
+		if String(me.get("kind", "")) == Sim.KIND_MECH:
+			target = sim.mechanisms.get(int(me.get("id", -1)))
+	if target == null:
+		return
+	var charged := _first_charged_crystal()
+	if charged == null and sim.held_crystal < 0:
+		sim.RefillLabCrystals()
+		charged = _first_charged_crystal()
+	if sim.held_crystal < 0:
+		var pref_c := Vector2i(12, 12)
+		var ce := sim.CellEntity(pref_c, 0)
+		if String(ce.get("kind", "")) == Sim.KIND_CRYSTAL:
+			var pc: SimCrystal = sim.crystals.get(int(ce.get("id", -1)))
+			if pc != null and pc.charge >= 1.0:
+				charged = pc
+		if charged != null:
+			sim.PickCrystal(charged.cell, charged.layer)
+	if sim.held_crystal >= 0:
+		sim.InsertHeld(target.cell, target.layer)
+
+
+func _assist_build_automation_loop() -> void:
+	sim.UnlockBlueprints(["belt", "arm"])
+	var need := sim.CostOf(Sim.KIND_BELT, "belt") * 4 + 8
+	if sim.economy.budget < need:
+		sim.TutorialGrantBonus(need - sim.economy.budget)
+	_ensure_tut_mech_powered()
+	# 极简 2×2 四格闭合传送带，紧贴 (12,13) 顶足机关右侧：
+	# 机关耗尽空晶自动吐上 (13,13) ➔ (13,14) ➔ (14,14) ➔ (14,13) 绕经翘脚鬼光波充满 ➔ 回到 (13,13) 自动吸回机关！
+	var loop_cells := [
+		[Vector2i(13, 13), 1],
+		[Vector2i(13, 14), 0],
+		[Vector2i(14, 14), 3],
+		[Vector2i(14, 13), 2],
+	]
+	var built_clean := true
+	for item in loop_cells:
+		var bc: Vector2i = item[0]
+		if sim.CanBuildAt(bc, 0) and not sim.HasEntityAt(bc, 0):
+			sim.Build(Sim.KIND_BELT, "belt", bc, int(item[1]), 0)
+		elif String(sim.CellEntity(bc, 0).get("kind", "")) != Sim.KIND_BELT:
+			built_clean = false
+	if not built_clean:
+		var belts_built := sim.belts.size()
+		for _i in maxi(0, 4 - belts_built):
+			var bc2 := _tutorial_belt_cell()
+			if bc2 != INVALID_CELL:
+				sim.Build(Sim.KIND_BELT, "belt", bc2, 1, 0)
+	# 把地上多余的 2 颗鬼晶放进 4 格闭环（1 颗满晶在 (14,13) 待接班，1 颗空晶在 (13,14) 随带充能）
+	var drop_targets := [Vector2i(14, 13), Vector2i(13, 14)]
+	for dt in drop_targets:
+		var de := sim.CellEntity(dt, 0)
+		if String(de.get("kind", "")) != Sim.KIND_BELT:
+			continue
+		var db: SimBelt = sim.belts.get(int(de.get("id", -1)))
+		if db == null or not db.items.is_empty():
+			continue
+		if sim.held_crystal < 0:
+			var pick_c: SimCrystal = null
+			for cid in sim.crystals:
+				var cc: SimCrystal = sim.crystals[cid]
+				if cc.IsOnGround():
+					pick_c = cc
+					if cc.charge >= 1.0 and dt == Vector2i(14, 13):
+						break
+			if pick_c != null and bool(sim.PickCrystal(pick_c.cell, pick_c.layer).get("ok", false)):
+				sim.DropHeld(dt, 0)
+
+
+func _tut_upper_build_cell() -> Vector2i:
+	var pref := Vector2i(12, 12)
+	if sim.CanBuildDeckAt(pref, 1) and not sim.HasEntityAt(pref, 1):
+		return pref
+	var br := sim.grid.build_rect
+	for y in range(br.position.y, br.end.y):
+		for x in range(br.position.x, br.end.x):
+			var c := Vector2i(x, y)
+			if sim.CanBuildDeckAt(c, 1) and not sim.HasEntityAt(c, 1):
+				return c
+	return pref
+
+
+func _any_upgrade_bought() -> bool:
+	for raw_u in GameData.Upgrades():
+		if raw_u is Dictionary:
+			var uid := String((raw_u as Dictionary).get("id", ""))
+			if not uid.is_empty() and sim.UpgradeLevel(uid) >= 1:
+				return true
+	return false
+
+
+func _any_entity_on_upper_layer() -> bool:
+	for gid in sim.ghosts:
+		if (sim.ghosts[gid] as SimGhost).layer >= 1:
+			return true
+	for mid in sim.mechanisms:
+		if (sim.mechanisms[mid] as SimMechanism).layer >= 1:
+			return true
+	for bid in sim.belts:
+		if (sim.belts[bid] as SimBelt).layer >= 1:
+			return true
+	for sid in sim.swappers:
+		if (sim.swappers[sid] as SimSwapper).layer >= 1:
+			return true
+	return false
+
+
 ## 实时检测教程目标与动态更新 3D 信标 / HUD 聚焦高亮。
-func _sync_tutorial(_dt: float) -> void:
+func _sync_tutorial(dt: float) -> void:
 	if not _tut_active or sim == null or hud.IsIntroVisible():
 		return
+	if _tut_step < 6 and not sim.prep_hold:
+		sim.SetPrepHold(true)
 	var tasks: Array = []
 	var note := ""
 	var hl_target := ""
 	var hl_text := ""
-	var hl_col := Palette.WARN
+	var hl_col := Color("#ffd166")
 	var m1_cell := INVALID_CELL
-	var m1_col := Palette.WARN
+	var m1_col := Color("#ffd166")
 	var m1_text := ""
 	var m2_cell := INVALID_CELL
 	var m2_col := Palette.ACCENT
@@ -2075,184 +2483,166 @@ func _sync_tutorial(_dt: float) -> void:
 
 	match _tut_step:
 		0:
-			# 欢迎与铁律：高亮场上第一只鬼
-			var g0 := _tutorial_first_ghost()
-			tasks = [true, sim.IsLabPrep()]
-			if g0 != null:
-				m1_cell = g0.cell
-				m1_col = Palette.WARN
-				m1_text = "▼ 翘脚鬼：没有外力时一动不动"
-			if not sim.mechanisms.is_empty():
-				_advance_tut_with_toast(2, "✓ 检测到已建造机关，自动进入「插晶供电」步骤！")
-				return
-		1:
-			# 造第一台顶足机关（快捷键 6）
-			var has_mech := not sim.mechanisms.is_empty()
-			var picked_pusher := pending_kind == Sim.KIND_MECH and pending_type == "pusher"
-			tasks = [picked_pusher or has_mech, has_mech]
-			if has_mech:
-				if _any_powered_mech():
-					_advance_tut_with_toast(3, "✓ 机关已就位并通电！观察鬼立正发波")
-				else:
-					_advance_tut_with_toast(2, "✓ 顶足机关已落子！现在给它插上一颗「充能鬼晶」")
-				return
-			if not picked_pusher:
-				hl_target = "build:pusher"
-				hl_text = "▼ 点这里选「6 顶足机关」（造价 6）"
-				hl_col = Palette.WARN
-			m1_cell = _tutorial_foot_cell()
-			m1_col = Palette.WARN
-			m1_text = "▼ 放这里：顶足机关（R 旋转对准脚）"
-		2:
-			# 把充能鬼晶插进机关槽
+			# 1 · 通电开工：拖鬼晶进顶足机并见证第一圈光波
 			var powered := _any_powered_mech()
+			var pulsed := _tut_pulse_seen or int(sim.stats.get("pulses", 0)) >= 1
 			var holding := sim.held_crystal >= 0
 			tasks = [holding or powered, powered]
+			if powered and pulsed:
+				_advance_tut_with_toast(1, "✦ 通电成功！光波发出啦！")
+				return
 			if powered:
-				_advance_tut_with_toast(3, "✓ 鬼晶已插槽！机关开始发力顶起翘脚！")
-				return
-			var target_mech := _tutorial_unpowered_mech()
-			var charged := _first_charged_crystal()
-			if target_mech != null and not _mech_hits_foot(target_mech):
-				note = "⚠ 提示：这台机关还没对准鬼的翘脚！左键选中机关后按 R 旋转朝向。"
-			if charged == null and not holding:
-				note = "场上暂无满电鬼晶——点顶栏高亮的「补电」免费充满！"
-				hl_target = "lab_refill"
-				hl_text = "▲ 点这里免费补满鬼晶电量"
-				hl_col = Palette.CRYSTAL
-			elif holding:
-				if target_mech != null:
-					m1_cell = target_mech.cell
-					m1_col = Palette.WARN
-					m1_text = "▼ 点这里把鬼晶插进机关槽！"
+				note = "✓ 已通电，等第一圈光波发出…"
 			else:
-				if charged != null:
-					m1_cell = charged.cell
+				var target_mech := _tutorial_unpowered_mech()
+				var charged := _first_charged_crystal()
+				if charged == null and not holding:
+					sim.RefillLabCrystals()
+					charged = _first_charged_crystal()
+				if holding:
+					if target_mech != null:
+						m1_cell = target_mech.cell
+						m1_col = Color("#ffd166")
+						m1_text = "② 拖进机关槽松手"
+						note = "松手放进金色光柱机关！"
+				else:
+					var c_cell := Vector2i(12, 12)
+					if charged != null:
+						c_cell = charged.cell
+					var m_cell := Vector2i(12, 13)
+					if target_mech != null:
+						m_cell = target_mech.cell
+					m1_cell = c_cell
 					m1_col = Palette.CRYSTAL
-					m1_text = "① 点/拖充能鬼晶"
-				if target_mech != null:
-					m2_cell = target_mech.cell
-					m2_col = Palette.WARN
-					m2_text = "② 拖进机关槽"
+					m1_text = "① 拖走鬼晶"
+					m2_cell = m_cell
+					m2_col = Color("#ffd166")
+					m2_text = "② 放进机关"
 					m2_from = m1_cell
-		3:
-			# 观察立正 -> 脉冲 -> 自动充能闭环
-			var pulsed := _tut_pulse_seen or int(sim.stats.get("pulses", 0)) >= 1
-			var charged_any := float(sim.stats.get("energy_charged", 0.0)) > 0.01 or pulsed
-			tasks = [pulsed, charged_any]
-			var g4 := _tutorial_standing_ghost()
-			if g4 == null:
-				g4 = _tutorial_first_ghost()
-			if g4 != null:
-				m1_cell = g4.cell
-				m1_col = Palette.ACCENT
-				m1_text = "✦ 立正发波中！" if g4.standing else "等待机关把脚顶平…"
-			if pulsed:
-				note = "✓ 已见证立正脉冲与自动充能！观察地面橙色波场后点下方「明白闭环 · 下一步 →」。"
-				if sim.ResonanceIndex() >= sim.ClearLine() and sim.ghosts.size() >= 2:
-					_advance_tut_with_toast(5, "✓ 已经叠出金白清场线！来搭建自动供能轨道吧")
-					return
-		4:
-			# 双鬼同相叠波：烧出金白清场线
-			var has_2_ghosts := sim.ghosts.size() >= 2
-			var has_2_mechs := sim.mechanisms.size() >= 2
-			var clear_ok := sim.ResonanceIndex() >= sim.ClearLine()
-			tasks = [has_2_ghosts, has_2_mechs, clear_ok]
-			if clear_ok:
-				_advance_tut_with_toast(5, "✦ 金白清场线已点亮！下一步学习传送带 + 装卸臂自动换晶")
+		1:
+			# 2 · 炸怪爆币：击杀第 1 只小魅赚到魂币
+			var killed := int(sim.stats.get("killed", 0))
+			tasks = [killed >= 1]
+			if killed >= 1:
+				_advance_tut_with_toast(2, "✦ 魂币到手！解锁【传送带】与【装卸臂】！")
 				return
-			if not has_2_ghosts:
-				if pending_type != "waver":
-					hl_target = "build:waver"
-					hl_text = "▼ 点这里选「1 翘脚鬼」（造价 10）"
-					hl_col = Palette.WARN
-				m1_cell = _tutorial_second_ghost_cell()
-				m1_col = Palette.WARN
-				m1_text = "▼ 放这里：第 2 只翘脚鬼"
-			elif not has_2_mechs:
-				if pending_type != "pusher":
-					hl_target = "build:pusher"
-					hl_text = "▼ 再选「6 顶足机关」配给第 2 只鬼"
-					hl_col = Palette.WARN
-				m1_cell = _tutorial_second_foot_cell()
-				m1_col = Palette.WARN
-				m1_text = "▼ 放这里：顶住第 2 只鬼的脚"
+			var practice: SimEnemy = null
+			for eid in sim.enemies:
+				practice = sim.enemies[eid]
+				break
+			if practice != null:
+				_tut_respawn_t = 0.0
+				m1_cell = sim.grid.WorldToCell(practice.pos)
+				m1_col = Palette.DANGER.lightened(0.18)
+				m1_text = "▼ 小魅撞波就爆币"
+				note = "小魅正在靠近光圈…"
 			else:
-				var um := _tutorial_unpowered_mech()
-				var ch := _first_charged_crystal()
-				if um != null:
-					if ch == null and sim.held_crystal < 0:
-						note = "缺电了？点顶栏「补电」一键充满！"
-						hl_target = "lab_refill"
-						hl_text = "▲ 点这里免费补满电量"
-						hl_col = Palette.CRYSTAL
-					elif sim.held_crystal >= 0:
-						m1_cell = um.cell
-						m1_col = Palette.WARN
-						m1_text = "▼ 插进第 2 台机关槽！"
-					else:
-						m1_cell = ch.cell
-						m1_col = Palette.CRYSTAL
-						m1_text = "▼ ① 拿起第 2 颗充能晶"
-						m2_cell = um.cell
-						m2_col = Palette.WARN
-						m2_text = "▼ ② 拖进第 2 台机关"
-						m2_from = m1_cell
-				else:
-					note = "让两只同周期鬼靠得更近并同时立正，地面重叠处就会烧出金白色清场线！"
+				_tut_respawn_t += dt
+				if _tut_respawn_t >= 0.65:
+					_tut_respawn_t = 0.0
+					_ensure_tut_mech_powered()
+					sim.TutorialSpawnPracticeEnemy()
+				m1_cell = Vector2i(11, 13)
+				m1_col = Palette.ACCENT
+				m1_text = "▼ 光波攻击范围"
+				note = "正在刷出练习小魅…"
+		2:
+			# 3 · 自动物流：紧贴机关铺一圈 4+ 格闭合传送带即可自动吸满晶/吐空晶！
+			sim.UnlockBlueprints(["belt", "arm"])
+			if sim.economy.budget < 24:
+				sim.TutorialGrantBonus(24 - sim.economy.budget)
+			var belt_ok := sim.belts.size() >= 4
+			tasks = [belt_ok]
+			if belt_ok:
+				_advance_tut_with_toast(3, "✦ 闭合传送带就位！机关会自动吸满晶、吐空晶永动！")
+				return
+			hl_target = "build:belt"
+			hl_text = "▼ 选【传送带】贴顶足机画个 4 格环"
+			hl_col = Palette.CRYSTAL
+			var bc := Vector2i(13, 13)
+			if sim.HasEntityAt(bc, 0) or not sim.CanBuildAt(bc, 0):
+				bc = _tutorial_belt_cell()
+			m1_cell = bc
+			m1_col = Palette.CRYSTAL
+			m1_text = "▼ 紧贴顶足机拖铺 4 格环"
+			note = "紧贴机关铺 4 格闭合传送带（%d/4，或点✦帮我做）" % sim.belts.size()
+		3:
+			# 4 · 增量升级：购买 1 级轨道超频或任意升级
+			var c3 := sim.UpgradeCost("belt_speed")
+			if c3 > 0 and sim.economy.budget < c3:
+				sim.TutorialGrantBonus(c3 - sim.economy.budget)
+			var upg_ok := sim.UpgradeLevel("belt_speed") >= 1 or _any_upgrade_bought()
+			tasks = [upg_ok]
+			if upg_ok:
+				_advance_tut_with_toast(4, "✦ 升级生效！去扩建工场地盘吧！")
+				return
+			hl_target = "upgrade:belt_speed"
+			hl_text = "◀ 点买【轨道超频】"
+			hl_col = Color("#ffd166")
+			note = "魂币够了，点右边金色按钮！"
+		4:
+			# 5 · 城邦扩张：扩建厂区（自动解锁龙门机架/升降梯/顶升机）
+			var c4 := sim.UpgradeCost("expand_land")
+			if c4 > 0 and sim.economy.budget < c4:
+				sim.TutorialGrantBonus(c4 - sim.economy.budget)
+			var land_ok := sim.UpgradeLevel("expand_land") >= 1
+			tasks = [land_ok]
+			if land_ok:
+				_advance_tut_with_toast(5, "✦ 地盘变大且解锁高塔图纸！准备盖二层！")
+				return
+			hl_target = "upgrade:expand_land"
+			hl_text = "◀ 点【扩建厂区】"
+			hl_col = Color("#ffd166")
+			note = "点右边扩建，领地立刻变大一圈！"
 		5:
-			# 机械轨道闭环：传送带 + 装卸臂自动换晶（校验装卸臂真正对准带子与机关）
-			var arm_unlocked := sim.economy.IsUnlocked("arm")
-			var has_belt := not sim.belts.is_empty()
-			var arm_diag := _tutorial_arm_status()
-			var arm_ok := bool(arm_diag.get("ok", false))
-			if not arm_unlocked and sim.swappers.is_empty():
-				tasks = [has_belt, true]
-				note = "当前夜规已禁用装卸臂，可铺传送带或直接点下方「下一步 →」继续！"
+			# 6 · 立体叠塔：切到 L1 二层放机架或鬼
+			sim.UnlockBlueprints(["gantry", "elevator", "lifter"])
+			if sim.economy.budget < 22:
+				sim.TutorialGrantBonus(22 - sim.economy.budget)
+			var on_l1 := active_layer >= 1
+			var built_upper := not sim.decks.is_empty() or _any_entity_on_upper_layer()
+			tasks = [on_l1 or built_upper, built_upper]
+			if built_upper:
+				_advance_tut_with_toast(6, "✦ 高塔动工！最后去挑翻第 1 阶魅王！")
+				return
+			if active_layer < 1:
+				hl_target = "layer_up"
+				hl_text = "▼ 点【▶】升到二层"
+				hl_col = Color("#ffd166")
+				note = "步骤 1/2：切到 L1 二层"
 			else:
-				tasks = [has_belt, arm_ok]
-				if has_belt and arm_ok:
-					_advance_tut_with_toast(6, "✦ 自动换晶轨道已连通！空晶绕带充能后会自动塞回机关，准备开波！")
-					return
-				if not has_belt:
-					if pending_type != "belt":
-						hl_target = "build:belt"
-						hl_text = "▼ 点这里选「B 传送带」（左键拖铺轨道）"
-						hl_col = Palette.CRYSTAL
-					m1_cell = _tutorial_belt_cell()
-					m1_col = Palette.CRYSTAL
-					m1_text = "▼ ① 铺传送带：绕经脉冲区给空晶充能"
-				elif not sim.swappers.is_empty():
-					note = String(arm_diag.get("note", "请把装卸臂放近机关并按 R 将青箭对准前方传送带！"))
+				if pending_type == "gantry":
+					hl_target = "build:gantry"
+					hl_text = "▼ 点金色光柱落机架"
 				else:
-					if pending_type != "arm":
-						hl_target = "build:arm"
-						hl_text = "▼ 点这里选「N 装卸臂」（从带面换晶入机关）"
-						hl_col = Palette.WARN
-					m1_cell = _tutorial_arm_cell()
-					m1_col = Palette.WARN
-					m1_text = "▼ ② 放装卸臂：青箭朝带面取满晶、背后吐空晶"
+					hl_target = "build:waver"
+					hl_text = "▼ 选一张卡放二层"
+				hl_col = Color("#ffd166")
+				m1_cell = _tut_upper_build_cell()
+				m1_col = Color("#ffd166")
+				m1_text = "▼ 放这里盖二层！"
+				note = "步骤 2/2：在二层落下一座造物"
 		6:
-			# 正式开波并清光第 1 波
-			var wave_started := (not sim.IsLabPrep() and sim.waves.state != SimWaves.PREP) or sim.waves.next_index > 0
-			var wave_done := sim.waves.next_index > 0
-			tasks = [wave_started, wave_done]
-			if wave_done:
+			# 7 · 挑翻魅王：召唤第 1 阶魅王
+			sim.SetPrepHold(false)
+			var boss_ok := sim.boss_active_id >= 0 or sim.tier >= 2
+			tasks = [boss_ok]
+			if boss_ok:
 				_finish_tutorial(true)
 				return
-			if not wave_started:
-				hl_target = "lab_start"
-				hl_text = "▲ 点这里（或按 F）结束试机、正式开波！"
-				hl_col = Palette.WARN
-			else:
-				note = "⚔ 交战中！场上剩余 %d 只魅 — 沿红轨迎敌，消灭全部魅即完成教程！" % sim.enemies.size()
+			if not sim.CanSummonTierBoss():
+				sim.TutorialEnsureBossReady()
+			hl_target = "summon_boss"
+			hl_text = "▲ 点这里召唤魅王！"
+			hl_col = Color("#ffd166")
+			note = "按 F 或点顶栏金色按钮开打！"
 
 	var tsig := str(tasks) + "|" + note
 	if tsig != _tut_last_tasks_sig:
 		_tut_last_tasks_sig = tsig
 		hud.UpdateTutorialTasks(tasks, note)
 
-	var vsig := "%d|%s|%s|%s|%s|%s|%s" % [_tut_step, hl_target, hl_text, str(m1_cell), m1_text, str(m2_cell), m2_text]
+	var vsig := "%d|%d|%s|%s|%s|%s|%s|%s|%s" % [_tut_step, active_layer, pending_type, hl_target, hl_text, str(m1_cell), m1_text, str(m2_cell), m2_text]
 	if vsig != _tut_last_sig:
 		_tut_last_sig = vsig
 		if hl_target.is_empty():
@@ -2267,6 +2657,7 @@ func _sync_tutorial(_dt: float) -> void:
 				world.HideSecondaryCellMarker()
 		else:
 			world.HideCellMarker()
+			world.HideSecondaryCellMarker()
 
 
 func _advance_tut_with_toast(next_step: int, toast_text: String) -> void:
@@ -2455,8 +2846,28 @@ func _on_tut_pulse(_ghost_id: int, _pos: Vector2, _amp: float, _period: float) -
 
 
 func _on_tut_wave_cleared(index: int) -> void:
-	if _tut_active and _tut_step == 6 and index == 0:
+	if _tut_active and _tut_step == 6 and not sim.incremental and index == 0:
 		_finish_tutorial(true)
+
+
+func _on_tut_enemy_killed(_id: int, _pos: Vector2, _by_clear: bool) -> void:
+	if _tut_active:
+		_sync_tutorial(0.0)
+
+
+func _on_tut_upgrade_purchased(_upgrade_id: String, _new_level: int, _cost: int) -> void:
+	if _tut_active:
+		_sync_tutorial(0.0)
+
+
+func _on_tut_boss_summoned(_tier: int, _enemy_id: int) -> void:
+	if _tut_active:
+		_sync_tutorial(0.0)
+
+
+func _on_tut_tier_advanced(_new_tier: int, _unlocked_ids: Array) -> void:
+	if _tut_active:
+		_sync_tutorial(0.0)
 
 
 func _finish_tutorial(completed: bool = false) -> void:
@@ -2464,8 +2875,10 @@ func _finish_tutorial(completed: bool = false) -> void:
 		return
 	_tut_active = false
 	_tut_step = -1
+	sim.SetPrepHold(false)
 	hud.HideTutorial()
 	world.HideCellMarker()
+	world.HideSecondaryCellMarker()
 	_meta["tutorial_done"] = true
 	_save.SaveMeta(_meta)
 	if completed:
@@ -2784,12 +3197,12 @@ func _on_next_level(level_id: String) -> void:
 	get_tree().reload_current_scene()
 
 
-## 从第一夜重新开始（会清掉当前夜规）。
+## 回到城邦工场开头重新开始（会清掉当前夜规）。
 func _on_first_night() -> void:
-	GameSession.current_level = "01"
+	GameSession.current_level = "inc"
 	GameSession.modifier_id = ""
 	GameSession.autostart = true
-	_meta["current_level"] = "01"
+	_meta["current_level"] = "inc"
 	_save.SaveMeta(_meta)
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	get_tree().reload_current_scene()
@@ -2852,6 +3265,7 @@ func _requested_level() -> String:
 		"--dev-gallery": "03", "--dev-behemoth": "03",
 		"--dev-balance": "03", "--dev-art": "03",
 		"--dev-shot4": "03", "--dev-vertical": "03",
+		"--dev-inc-shot": "inc",
 	}
 	for arg in OS.get_cmdline_user_args():
 		if dev_levels.has(arg):
@@ -3016,6 +3430,8 @@ func _run_dev_args() -> void:
 		_dev_vertical()
 	elif args.has("--dev-art"):
 		_dev_art()
+	elif args.has("--dev-inc-shot"):
+		_dev_inc_shot()
 
 
 ## 庞然大物：在第三夜上把参考机器一次搭好，跑一段并截图。
@@ -3800,3 +4216,167 @@ func _save_shot(name: String) -> void:
 	var path := "%s/%s.png" % [dir, name]
 	var err := img.save_png(path)
 	print("SHOT %s err=%d path=%s" % [name, err, ProjectSettings.globalize_path(path)])
+
+
+## 增量立体城邦截图验收：动态哥特主页 + 对话框式极简教程 + 宏大哥特教堂全景 4 层高塔。
+func _dev_inc_shot() -> void:
+	await get_tree().process_frame
+	await get_tree().create_timer(1.0).timeout
+	await _save_shot("final_intro")
+
+	# 1. 对话框式极简新手教程（更近的饱满机位 + 纯悬浮游戏 UI + 零 3D 浮字干扰）
+	hud.HideIntro()
+	sim.SetPaused(false)
+	rig.yaw_deg = 32.0
+	rig.zoom_index = 0
+	rig.focus = Vector2(-0.3, 0.2)
+	_start_tutorial(0)
+	_sync_tutorial(0.016)
+	await get_tree().create_timer(0.85).timeout
+	await _save_shot("final_tutorial")
+
+	# 收起教程与引导信标，准备拍 4 层蒸汽高塔 + 弹丸论破剧场舞台全景
+	_finish_tutorial(false)
+	world.HideCellMarker()
+	world.HideSecondaryCellMarker()
+	sim.SetPrepHold(false)
+	sim.SetPaused(false)
+	sim.economy.budget = 50000
+	# 扩建 3 圈厂区（5x5 -> 11x11）并加盖至 4 层
+	for i in 3:
+		sim.BuyUpgrade("expand_land")
+	for i in 2:
+		sim.BuyUpgrade("expand_layers")
+	sim.BuyUpgrade("belt_speed")
+	sim.BuyUpgrade("wave_power")
+	sim.BuyUpgrade("tempo")
+	sim.DebugUnlockAll()
+
+	# 确保 (12,13) 初始顶足已通电，并在其右侧紧贴铺出极简 2×2 四格直连闭合传送带 + (13,12) 跨层装卸臂
+	if bool(sim.PickCrystal(Vector2i(12, 12), 0).get("ok", false)):
+		sim.InsertHeld(Vector2i(12, 13), 0)
+	for b_item in [
+		[Vector2i(13, 13), 1], [Vector2i(13, 14), 0], [Vector2i(14, 14), 3], [Vector2i(14, 13), 2],
+	]:
+		sim.Build("belt", "belt", b_item[0], int(b_item[1]), 0)
+	# (13,12) 进阶全向装卸臂：跨层把地面闭环上的满电晶自动送到二层 (13,12,L1) 顶足机！
+	sim.Build("swapper", "arm", Vector2i(13, 12), 0, 0)
+	if bool(sim.PickCrystal(Vector2i(11, 12), 0).get("ok", false)):
+		sim.DropHeld(Vector2i(14, 13), 0)
+	if bool(sim.PickCrystal(Vector2i(11, 14), 0).get("ok", false)):
+		sim.DropHeld(Vector2i(13, 14), 0)
+
+	# 搭建 4 层蒸汽黄铜龙门机架高塔
+	for cell in [
+		Vector2i(11, 12), Vector2i(12, 12), Vector2i(13, 12),
+		Vector2i(12, 13), Vector2i(13, 13),
+	]:
+		sim.Build("deck", "gantry", cell, 0, 1)
+	for cell in [
+		Vector2i(11, 12), Vector2i(12, 12), Vector2i(13, 12),
+		Vector2i(12, 13),
+	]:
+		sim.Build("deck", "gantry", cell, 0, 2)
+	for cell in [Vector2i(12, 12), Vector2i(13, 12), Vector2i(12, 13)]:
+		sim.Build("deck", "gantry", cell, 0, 3)
+
+	# L0 地面：全系 2.5D 立绘（锤鬼 / 摆锤 / 锚鬼+双支撑 / 接力 / 顶升 / 长撬 / 升降梯 / 6格闭环 / 装卸臂）
+	sim.Build("mechanism", "lifter", Vector2i(12, 12), 0, 0)
+	sim.Build("ghost", "hammer", Vector2i(10, 14), 0, 0)
+	sim.Build("mechanism", "pusher", Vector2i(9, 14), 0, 0)
+	sim.Build("ghost", "pendulum", Vector2i(11, 14), 0, 0)
+	sim.Build("ghost", "anchor", Vector2i(10, 12), 0, 0)
+	sim.Build("mechanism", "crank", Vector2i(10, 11), 1, 0)
+	sim.Build("mechanism", "pusher", Vector2i(9, 12), 0, 0)
+	sim.Build("ghost", "relay", Vector2i(12, 15), 0, 0)
+	sim.Build("belt", "elevator", Vector2i(11, 12), 0, 0)
+
+	# L1：翘脚鬼（由 L0 lifter 穿架顶起）+ 顶足 + 升降梯续升
+	sim.Build("ghost", "waver", Vector2i(12, 12), 0, 1)
+	sim.Build("mechanism", "pusher", Vector2i(13, 12), 2, 1)
+	sim.Build("belt", "elevator", Vector2i(11, 12), 0, 1)
+
+	# L2：接力鬼 + 锤鬼 + 摆锤
+	sim.Build("ghost", "relay", Vector2i(12, 12), 0, 2)
+	sim.Build("ghost", "hammer", Vector2i(12, 13), 0, 2)
+	sim.Build("ghost", "waver", Vector2i(11, 12), 0, 2)
+
+	# L3 塔顶：翘脚鬼 + 顶足 + 摆锤鬼
+	sim.Build("ghost", "waver", Vector2i(12, 12), 0, 3)
+	sim.Build("mechanism", "pusher", Vector2i(13, 12), 2, 3)
+	sim.Build("ghost", "pendulum", Vector2i(12, 13), 0, 3)
+
+	# 给各层机关插上充能鬼晶，让整座高塔同时起摆、发光发波并亮出 3D 因果推力连线
+	for tgt in [
+		[Vector2i(12, 12), 0], [Vector2i(9, 14), 0], [Vector2i(10, 11), 0], [Vector2i(9, 12), 0],
+		[Vector2i(13, 12), 1], [Vector2i(13, 12), 3],
+	]:
+		var sc := sim.DebugSpawnChargedCrystal(Vector2i(9, 9), "crystal", 0)
+		if bool(sc.get("ok", false)):
+			if bool(sim.PickCrystal(sc["cell"], int(sc["layer"])).get("ok", false)):
+				sim.InsertHeld(tgt[0], int(tgt[1]))
+
+	# 再放 1 颗鬼晶骑在升降梯上
+	for belt_pos in [
+		[Vector2i(11, 12), 0],
+	]:
+		if sim.held_crystal >= 0:
+			sim.DropHeld(Vector2i(16, 15), 0)
+		var scb := sim.DebugSpawnChargedCrystal(Vector2i(16, 16), "crystal", 0)
+		if bool(scb.get("ok", false)):
+			if bool(sim.PickCrystal(scb["cell"], int(scb["layer"])).get("ok", false)):
+				sim.DropHeld(belt_pos[0], int(belt_pos[1]))
+	if sim.held_crystal >= 0:
+		for gx in range(sim.grid.build_rect.position.x, sim.grid.build_rect.end.x):
+			for gy in range(sim.grid.build_rect.position.y, sim.grid.build_rect.end.y):
+				var drop_c := Vector2i(gx, gy)
+				if not sim.HasEntityAt(drop_c, 0):
+					if bool(sim.DropHeld(drop_c, 0).get("ok", false)):
+						break
+			if sim.held_crystal < 0:
+				break
+
+	# 刷齐 4 种魅立绘（普通 / 疾影 / 甲魅 / 阶位魅王），让魅王站在高塔左前方空旷处清晰入镜
+	sim.DebugClearEnemies()
+	sim.SpawnEnemy(Vector2(-3.8, 3.0), 120.0, 0.06, 1.0, false, 8, 1, 0.0)
+	sim.SpawnEnemy(Vector2(-1.6, 4.4), 80.0, 0.08, 1.0, false, 8, 1, 0.0)
+	sim.SpawnEnemy(Vector2(1.8, 4.1), 220.0, 0.05, 0.4, false, 14, 1, 0.0)
+	sim.tier_kills = sim.tier_goal
+	var s_boss := sim.SummonTierBoss()
+	if bool(s_boss.get("ok", false)):
+		var be: SimEnemy = sim.enemies.get(int(s_boss.get("enemy_id", -1)))
+		if be != null:
+			be.pos = Vector2(-5.4, 0.6)
+			be.speed = 0.03
+
+	# 饱满电影构图：默认收起侧边升级抽屉、置于 L0 全塔视角（无浮空紫网格横穿塔身），让暗靛溶洞 + 发光 4 层蒸汽高塔铺满画面！
+	rig.yaw_deg = 32.0
+	rig.zoom_index = 2
+	rig.focus = Vector2(-0.2, 0.1)
+	sim.economy.budget = 1280
+	_set_active_layer(0, false)
+	if hud.IsUpgradePanelOpen():
+		hud.ToggleUpgradePanel()
+
+	await get_tree().create_timer(2.6).timeout
+	print("DEV_INC_SHOT decks=%d ghosts=%d mechs=%d belts=%d crystals=%d enemies=%d max_layers=%d tier=%d peak=%.2f stage_nodes=%d" % [
+		sim.decks.size(), sim.ghosts.size(), sim.mechanisms.size(), sim.belts.size(),
+		sim.crystals.size(), sim.enemies.size(), sim.grid.max_layers, sim.tier, sim.ResonanceIndex(),
+		world._stage_nodes.size(),
+	])
+	await _save_shot("final_dangan_city")
+
+	# 切回 L0 底层剖切视图：自动隐藏 L1~L3 上层遮挡，把第一层全新的蒸汽黄铜传送带闭环与 2.5D 立绘照得一清二楚！
+	_set_active_layer(0, false)
+	if not layer_slice:
+		_toggle_layer_slice()
+	rig.zoom_index = 1
+	rig.focus = Vector2(-0.1, 0.4)
+	await get_tree().create_timer(0.45).timeout
+	await _save_shot("final_layer0_cutaway")
+
+	# 触发条件 & 闭环速查图鉴（按 H 打开）
+	hud.ToggleHelp()
+	await get_tree().create_timer(0.35).timeout
+	await _save_shot("final_help_guide")
+	get_tree().quit(0)

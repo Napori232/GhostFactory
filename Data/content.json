@@ -1,7 +1,7 @@
 {
-  "comment": "建造栏顺序与关卡顺序。精简核心版：3 夜 · 13 张核心机械图纸（无搬运手，纯物理联动与轨道物流）。",
+  "comment": "立体城邦增量版 · 13 张立体核心图纸。",
   "version": 1,
-  "levels": ["01", "02", "03"],
+  "levels": ["inc"],
   "entries": [
     { "kind": "ghost", "id": "waver", "hotkey": "1" },
     { "kind": "ghost", "id": "relay", "hotkey": "2" },

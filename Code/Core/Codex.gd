@@ -252,6 +252,43 @@ static func GhostRuleSummary(type_id: String) -> String:
 	return String(entry.get("summary", ""))
 
 
+## 一句白话触发公式（用于底栏悬停提示、3D 详情栏与触发图鉴，让所有组件的输入→触发→输出一目了然）。
+static func TriggerFormula(kind: String, type_id: String) -> String:
+	match type_id:
+		"waver":
+			return "【翘脚鬼】怎么触发：在旁边放「顶足/长撬/下方顶升」对准它即可 ➔ 效果：每 2s 跳起发波，并给轨道上的空晶充能"
+		"relay":
+			return "【接力鬼】怎么触发：免机关！只需摆在任意发波鬼的射程圈内 ➔ 效果：被波扫到后 360° 旋身自动接力再发一圈波"
+		"hammer":
+			return "【锤鬼】怎么触发：任意「顶足/长撬」对准它推动即可（按 R 调挥锤方向）➔ 效果：挥重锤砸向前方邻格发强波，专砸「摆锤鬼」"
+		"pendulum":
+			return "【摆锤鬼】怎么触发：普通机关推不动！必须让「锤鬼」从旁边重砸它 ➔ 效果：被砸出大幅钟摆荡动后高频连发脉冲"
+		"anchor":
+			return "【锚鬼】怎么触发：任意「2 台机关」同时对准它（双侧顶足，或下方顶升+侧面顶足）➔ 效果：顿地放出 2.3 超强波"
+		"pusher":
+			return "【顶足机关】怎么用：插有电鬼晶（4电撑8秒），箭头对准相邻鬼即可驱动！紧贴旁边铺一圈闭合传送带即可自动换晶"
+		"crank":
+			return "【长撬机关】怎么用：插有电鬼晶，箭头伸出 2 格同时驱动并排两只鬼！紧贴旁边铺闭合传送带即可自动换晶"
+		"lifter":
+			return "【顶升机关】怎么用：摆在龙门机架正下方并插电 ➔ 垂直穿架顶起正上方二层的鬼，不占上层格子"
+		"belt":
+			return "【传送带】怎么用：紧贴机关铺成一圈闭合环路（如 2×2 四格环）并放上备用晶 ➔ 机关自动吸满晶、吐空晶绕发波鬼充满永动！"
+		"elevator":
+			return "【升降梯】怎么用：摆在低层、正上方建龙门机架 ➔ 把底层充满电的鬼晶垂直运上二/三层高塔"
+		"arm":
+			return "【装卸臂】怎么用：进阶跨格/跨层高速换晶臂！摆在传送带与多台机关之间（支持跨 ±1 层），无需贴边也能自动换晶"
+		"gantry":
+			return "【龙门机架】怎么用：切到 L1/L2 层搭建 ➔ 凌空搭起承重平台（高层鬼振幅射程递增，切回底层自动隐藏上层）"
+		"crystal":
+			return "【鬼晶】怎么用：唯一能源容器！满电插机关消耗，耗尽后经传送带绕过发波鬼光圈自动充满（壳永不消失）"
+	match kind:
+		"ghost":
+			return "【鬼】被动发波体，需对应机关或邻鬼联动触发"
+		"mechanism":
+			return "【机关】插有电鬼晶持续发力，紧贴闭合传送带自动换晶"
+	return ""
+
+
 ## 破译一种怪机器的物理规律；首次破译返回 true 并广播 GhostDiscovered。
 func UnlockGhost(type_id: String) -> bool:
 	if type_id.is_empty() or discovered_ghosts.has(type_id):

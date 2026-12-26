@@ -1,0 +1,61 @@
+{
+  "id": "inc",
+  "name": "鬼晶工场 · 立体城邦",
+  "subtitle": "鬼晶供能 · 轨道自转 · 无限叠高 · 城邦扩张",
+  "badge": "增量 · 立体城邦",
+  "incremental": true,
+  "strict_belt_loop": true,
+  "omni_trigger": true,
+  "direct_belt_loop": true,
+  "crystal_cap_base": 4,
+  "positive_interference": true,
+  "no_fail": true,
+  "salvage_ratio": 1.0,
+  "allow_outlaw": false,
+  "featured_ghosts": [],
+  "grid": { "w": 27, "h": 27 },
+  "buildable": { "x": 11, "y": 11, "w": 5, "h": 5 },
+  "max_layers": 2,
+  "layer_height": 1.65,
+  "start_zoom": 0,
+  "center_radius": 1.7,
+  "spawn_radius": 11.5,
+  "max_breaches": 999,
+  "budget": 60,
+  "elevation_amp_bonus": 0.12,
+  "unlocks": ["waver", "pusher", "crystal"],
+  "kill_unlocks": {
+    "2": ["belt", "arm"]
+  },
+  "upgrade_unlocks": {
+    "expand_land": ["gantry", "elevator", "lifter"]
+  },
+  "tier_unlocks": {
+    "2": ["crank", "relay"],
+    "3": ["hammer", "pendulum"],
+    "4": ["anchor"]
+  },
+  "initial": [
+    { "kind": "ghost", "type": "waver", "cell": [11, 13], "facing": 0, "layer": 0 },
+    { "kind": "mechanism", "type": "pusher", "cell": [12, 13], "facing": 2, "layer": 0 }
+  ],
+  "initial_crystals": [
+    { "cell": [12, 12], "charge": 4, "layer": 0 },
+    { "cell": [11, 12], "charge": 4, "layer": 0 },
+    { "cell": [11, 14], "charge": 0, "layer": 0 }
+  ],
+  "hints": [
+    { "when": "no_power", "text": "机关缺电！把亮青鬼晶拖进顶足机关槽里（每 2 秒耗 1 电，4 格电撑 8 秒）。" },
+    { "when": "no_belt", "text": "单晶 8 秒耗尽！紧贴顶足机旁边铺一圈闭合【传送带】并放上备用晶，机关会自动吸满晶、吐空晶去光波区充能！" },
+    { "when": "boss_ready", "text": "本阶击杀已达标！按 F 或点顶栏按钮召唤阶位魅王，击败后晋阶解锁新鬼。" },
+    { "when": "default", "text": "传送带紧贴机关铺成环即自动永动；装卸臂可跨格/跨层给多台机关高速换晶；悬停卡牌立看触发公式。" }
+  ],
+  "waves": [
+    {
+      "prep": 5.0,
+      "groups": [
+        { "count": 1, "interval": 2.0, "center_deg": 0, "arc_deg": 0, "hp": 32, "speed": 0.46 }
+      ]
+    }
+  ]
+}

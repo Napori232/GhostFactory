@@ -8,17 +8,19 @@ const SHADER := """
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
 
-uniform vec4 ring_color : source_color = vec4(0.55, 0.9, 1.0, 1.0);
+uniform vec4 ring_color : source_color = vec4(1.0, 0.88, 0.54, 1.0);
 uniform float progress = 0.0;
-uniform float thickness = 0.022;
+uniform float thickness = 0.010;
 
 void fragment() {
 	vec2 p = UV * 2.0 - 1.0;
 	float d = length(p);
-	float ring = 1.0 - smoothstep(thickness * 0.3, thickness, abs(d - progress));
-	float fade = 1.0 - smoothstep(0.5, 1.0, progress);
+	// 纤细柔和的地面扩散细纹：清晰表达脉冲范围，绝不出现刺眼死白大光圈遮挡视线
+	float main_ring = 1.0 - smoothstep(thickness * 0.25, thickness, abs(d - progress));
+	float fade = 1.0 - smoothstep(0.35, 1.0, progress);
+	float alpha = main_ring * 0.42 * fade * ring_color.a;
 	ALBEDO = ring_color.rgb;
-	ALPHA = ring * fade * ring_color.a;
+	ALPHA = clamp(alpha, 0.0, 0.36);
 }
 """
 
@@ -57,7 +59,7 @@ func Play(pos: Vector2, range_units: float, color: Color, duration: float = 0.75
 	_life = 0.0
 	_color = color
 	_active = true
-	_mat.set_shader_parameter("ring_color", Color(color.r, color.g, color.b, 0.95))
+	_mat.set_shader_parameter("ring_color", Color(color.r, color.g, color.b, 0.62))
 	_mat.set_shader_parameter("progress", 0.1)
 	visible = true
 	set_process(true)
@@ -68,9 +70,9 @@ func _process(delta: float) -> void:
 		return
 	_life += delta
 	var t := clampf(_life / _dur, 0.0, 1.0)
-	var eased := 0.1 + 0.9 * (1.0 - pow(1.0 - t, 2.4))
+	var eased := 0.1 + 0.9 * (1.0 - pow(1.0 - t, 2.2))
 	_mat.set_shader_parameter("progress", eased)
-	_mat.set_shader_parameter("ring_color", Color(_color.r, _color.g, _color.b, pow(1.0 - t, 1.4) * 0.95))
+	_mat.set_shader_parameter("ring_color", Color(_color.r, _color.g, _color.b, pow(1.0 - t, 1.6) * 0.62))
 	if t >= 1.0:
 		_active = false
 		visible = false

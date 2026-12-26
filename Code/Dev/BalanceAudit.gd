@@ -14,7 +14,7 @@ static func Rows() -> Array:
 	for level_id in GameData.LevelIds():
 		var id := String(level_id)
 		var level := GameData.Level(id)
-		if level.is_empty():
+		if level.is_empty() or bool(level.get("incremental", false)):
 			continue
 		var base_budget := int(level.get("budget", 0))
 		var waves: Array = level.get("waves", [])

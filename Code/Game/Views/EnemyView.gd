@@ -19,6 +19,9 @@ var _hp_fill_mat: StandardMaterial3D
 var _art_anim: AnimationPlayer
 var _art_glow_mats: Array = []
 var _art_sprite: Sprite3D
+var _pivot: Node3D
+var _base_sprite_scale: Vector3 = Vector3.ONE
+var _pop_t: float = 0.0
 
 
 func Bind(sim: Sim, enemy_id: int) -> void:
@@ -47,10 +50,13 @@ func _build(sim: Sim) -> void:
 		fast = clampf((e.speed - 0.5) / 0.45, 0.0, 1.0)
 		armored = e.IsArmored()
 		boss = e.IsBoss()
+	var raw_tier: Variant = e.get("tier") if e != null else null
+	var tier_val: int = int(raw_tier) if raw_tier != null else 1
 	_is_boss = boss
 	_body_scale = 0.9 + tank * 0.35 + (0.18 if armored else 0.0)
 	if boss:
 		_body_scale = 2.0
+	_body_scale *= (1.0 + clampf(float(tier_val - 1) * 0.07, 0.0, 0.65))
 
 	var archetype := "normal"
 	if boss:
@@ -63,24 +69,31 @@ func _build(sim: Sim) -> void:
 	var art := ArtRegistry.InstantiateVisual("enemy", archetype, 1.02)
 	if bool(art.get("ok", false)):
 		add_child(art["root"] as Node3D)
+		_pivot = art.get("pivot") as Node3D
 		_art_anim = art.get("anim") as AnimationPlayer
 		_art_glow_mats = art.get("glow_mats", [])
 		_art_sprite = art.get("sprite") as Sprite3D
+		_pop_t = 0.0
+		if _art_sprite != null:
+			_base_sprite_scale = _art_sprite.scale
+			if _pivot != null:
+				_pivot.rotation.x = -1.45
 		ArtRegistry.PlayAnim(_art_anim, "move")
 		if boss:
-			_boss_crown = Node3D.new()
-			_boss_crown.position = Vector3(0, 1.02, 0)
-			add_child(_boss_crown)
-			var crown := MeshInstance3D.new()
-			var torus := TorusMesh.new()
-			torus.inner_radius = 0.27
-			torus.outer_radius = 0.35
-			torus.rings = 28
-			torus.ring_segments = 8
-			crown.mesh = torus
-			crown.rotation.x = PI * 0.5
-			crown.material_override = Palette.Glow(Color(1.0, 0.80, 0.35), 2.5)
-			_boss_crown.add_child(crown)
+			if _art_sprite == null:
+				_boss_crown = Node3D.new()
+				_boss_crown.position = Vector3(0, 1.02, 0)
+				add_child(_boss_crown)
+				var crown := MeshInstance3D.new()
+				var torus := TorusMesh.new()
+				torus.inner_radius = 0.27
+				torus.outer_radius = 0.35
+				torus.rings = 28
+				torus.ring_segments = 8
+				crown.mesh = torus
+				crown.rotation.x = PI * 0.5
+				crown.material_override = Palette.Glow(Color(1.0, 0.80, 0.35), 2.5)
+				_boss_crown.add_child(crown)
 
 			var aura := MeshInstance3D.new()
 			var at := TorusMesh.new()
@@ -288,7 +301,16 @@ func Sync(sim: Sim, now: float, dt: float) -> void:
 	for gm in _art_glow_mats:
 		(gm as StandardMaterial3D).emission_energy_multiplier = 0.18 + (1.0 - hp) * 1.15 + flash * 1.9
 	if _art_sprite != null:
-		_art_sprite.modulate = Color.WHITE.lerp(Color(1.0, 0.45, 0.50), (1.0 - hp) * 0.45).lerp(Color(1.0, 0.98, 0.85), flash * 0.75)
+		_pop_t = minf(1.0, _pop_t + dt / 0.28)
+		if _pivot != null:
+			var c1 := 1.70158
+			var c3 := c1 + 1.0
+			var x := _pop_t - 1.0
+			var eased := 1.0 + c3 * x * x * x + c1 * x * x
+			_pivot.rotation.x = lerpf(-1.45, 0.0, eased) if _pop_t < 1.0 else 0.0
+		_art_sprite.rotation.z = sin(now * 8.0 + float(id)) * 0.09
+		_art_sprite.scale = _base_sprite_scale * Vector3(1.0 + flash * 0.22, 1.0 + flash * 0.12, 1.0)
+		_art_sprite.modulate = Color.WHITE.lerp(Color(1.0, 0.42, 0.48), (1.0 - hp) * 0.45).lerp(Color(1.0, 0.96, 0.80), flash * 0.82)
 	if _art_anim != null:
 		ArtRegistry.PlayAnim(_art_anim, "chew" if e.attack_timer > 0.0 else "move")
 

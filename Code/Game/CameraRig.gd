@@ -12,8 +12,8 @@ extends Node3D
 
 enum Mode { BUILD, EYE, PLAN }
 
-const DISTANCES := [12.5, 16.5, 21.5, 30.0, 40.0]
-const PITCH_DEG := 52.0
+const DISTANCES := [11.5, 16.0, 21.5, 29.0, 40.0, 54.0, 72.0]
+const PITCH_DEG := 44.0
 const YAW_STEP := 45.0
 const BUILD_FOV := 42.0
 const EYE_FOV := 58.0
@@ -64,7 +64,13 @@ var _shake: float = 0.0
 
 ## 平滑抬升俯视焦点高度（切换 Z 轴施工层时让镜头顺滑跟上）。
 func SetFocusLayerHeight(layer_y: float) -> void:
-	_target_focus_y = maxf(0.0, layer_y * 0.72)
+	_target_focus_y = maxf(0.0, layer_y * 0.85)
+
+
+func _eye_max_y() -> float:
+	if _grid != null:
+		return maxf(EYE_MAX_Y, _grid.LayerY(_grid.max_layers) + 12.0)
+	return EYE_MAX_Y
 
 
 ## 短促的镜头震动。纯表现，不影响任何判定。
@@ -77,8 +83,10 @@ func _ready() -> void:
 	if camera == null:
 		camera = Camera3D.new()
 		camera.near = 0.1
-		camera.far = 200.0
+		camera.far = 320.0
 		add_child(camera)
+	else:
+		camera.far = 320.0
 	camera.fov = BUILD_FOV
 	camera.current = true
 	_apply(_dist_current)
@@ -245,7 +253,7 @@ func _enter_eye() -> void:
 func FocusEyeOn(target_world: Vector2, dist: float = 3.9, height: float = 1.55, target_y: float = 0.52) -> void:
 	var yaw := deg_to_rad(yaw_deg)
 	var offset := Vector2(sin(yaw), cos(yaw)) * maxf(1.8, dist)
-	eye_pos = Vector3(target_world.x + offset.x, clampf(height, EYE_MIN_Y, EYE_MAX_Y), target_world.y + offset.y)
+	eye_pos = Vector3(target_world.x + offset.x, clampf(height, EYE_MIN_Y, _eye_max_y()), target_world.y + offset.y)
 	var target3 := Vector3(target_world.x, target_y, target_world.y)
 	var d := target3 - eye_pos
 	eye_yaw = atan2(-d.x, -d.z)
@@ -269,7 +277,7 @@ func StepEyeZoom(step: int) -> void:
 	if _grid != null:
 		eye_pos.x = clampf(eye_pos.x, _limits.position.x - EYE_MARGIN, _limits.end.x + EYE_MARGIN)
 		eye_pos.z = clampf(eye_pos.z, _limits.position.y - EYE_MARGIN, _limits.end.y + EYE_MARGIN)
-	eye_pos.y = clampf(eye_pos.y, EYE_MIN_Y, EYE_MAX_Y)
+	eye_pos.y = clampf(eye_pos.y, EYE_MIN_Y, _eye_max_y())
 
 
 ## 鼠标观察。dx / dy 为相对位移（像素）。
@@ -371,7 +379,7 @@ func StepEye(dt: float, intent: Vector2, vertical: float, sprint: bool = false, 
 	if _grid != null:
 		eye_pos.x = clampf(eye_pos.x, _limits.position.x - margin, _limits.end.x + margin)
 		eye_pos.z = clampf(eye_pos.z, _limits.position.y - margin, _limits.end.y + margin)
-	eye_pos.y = clampf(eye_pos.y, EYE_MIN_Y, EYE_MAX_Y)
+	eye_pos.y = clampf(eye_pos.y, EYE_MIN_Y, _eye_max_y())
 
 
 func _update_eye(dt: float) -> void:
