@@ -6,7 +6,10 @@ export_presets.cfg
 *.import.bak
 
 # 本地生成物
+build/
 _shots/
+*.miora
+.workbuddy/
 _acl-recovery/
 _newtest/
 _wtest.txt

@@ -2498,6 +2498,15 @@ func _build_intro() -> void:
 	UiMotion.AttachButtonJuice(intro_tut_btn, 1.03)
 	menu_col.add_child(intro_tut_btn)
 
+	# 首页故事引子：两行哥特氛围文案，点出「阴间工场 + 幽灵守厂 + 鬼晶自持」的世界观
+	var lore := _label("冥府锅炉早已熄灭，唯有这座悬于余烬上的哥特工场仍在空转。\n你是一只受雇守厂的幽灵：推不动笨重机器，却能握住会自己回充的鬼晶。", 12, Color(0.84, 0.78, 0.88))
+	lore.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lore.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lore.add_theme_constant_override("outline_size", 4)
+	lore.add_theme_color_override("font_outline_color", Color(0.03, 0.015, 0.05, 0.92))
+	lore.custom_minimum_size = Vector2(420, 0)
+	menu_col.add_child(lore)
+
 	# =====================================================================
 	# 第 2 页：精简 3 夜直选页（去掉多余难度页签与重复规则文案）
 	# =====================================================================
@@ -3060,6 +3069,29 @@ func _build_help() -> void:
 	xbtn.pressed.connect(func(): _help.visible = false)
 	head.add_child(xbtn)
 
+	# 区块 0：故事背景（世界观与玩家身份）
+	var story_box := PanelContainer.new()
+	var ssb := StyleBoxFlat.new()
+	ssb.bg_color = Color(0.115, 0.080, 0.150, 0.95)
+	ssb.border_color = Palette.BORDER_BRIGHT
+	ssb.set_border_width_all(1)
+	ssb.border_width_left = 4
+	ssb.set_corner_radius_all(5)
+	ssb.content_margin_left = 12
+	ssb.content_margin_right = 12
+	ssb.content_margin_top = 8
+	ssb.content_margin_bottom = 8
+	story_box.add_theme_stylebox_override("panel", ssb)
+	col.add_child(story_box)
+	var scol := VBoxContainer.new()
+	scol.add_theme_constant_override("separation", 4)
+	story_box.add_child(scol)
+	scol.add_child(_display_label("⓪ " + TutorialGuide.STORY_TITLE, 14, Palette.ACCENT))
+	var stext := _label("\n".join(TutorialGuide.STORY_LINES), 12, Color(0.94, 0.91, 0.86))
+	stext.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	stext.custom_minimum_size = Vector2(700.0, 0.0)
+	scol.add_child(stext)
+
 	# 区块 1：极简传送带直连闭环
 	var loop_box := PanelContainer.new()
 	var lsb := StyleBoxFlat.new()
@@ -3127,6 +3159,21 @@ func _build_help() -> void:
 		tdesc.custom_minimum_size = Vector2(594.0, 0.0)
 		tline.add_child(tdesc)
 		col.add_child(tline)
+
+	col.add_child(_hline())
+	col.add_child(_display_label("④ 键盘快捷键速查", 14, Palette.ACCENT))
+	for krow in TutorialGuide.KEY_REFERENCE:
+		var kline := HBoxContainer.new()
+		kline.add_theme_constant_override("separation", 10)
+		var kkey := _label(String(krow[0]), 12, Palette.SPIRIT, true)
+		kkey.custom_minimum_size = Vector2(210, 0)
+		kline.add_child(kkey)
+		var kdesc := _label(String(krow[1]), 12, Palette.TEXT)
+		kdesc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		kdesc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		kdesc.custom_minimum_size = Vector2(480.0, 0.0)
+		kline.add_child(kdesc)
+		col.add_child(kline)
 
 	var buttons := HBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 8)

@@ -284,7 +284,6 @@ var _arrow: MeshInstance3D
 var _arrow_mat: StandardMaterial3D
 var _markers: Array = []
 var _marker_mats: Array = []
-var _route_lanes: Array = []
 var _now: float = 0.0
 var _tut_marker: Node3D
 var _tut_marker_ring: MeshInstance3D
@@ -2343,7 +2342,6 @@ func _add_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> void:
 func _build_spawn_markers() -> void:
 	_markers.clear()
 	_marker_mats.clear()
-	_route_lanes.clear()
 	for i in 12:
 		var mat := Palette.Additive(Palette.DANGER, 0.38)
 		var pillar := MeshInstance3D.new()
@@ -2367,47 +2365,6 @@ func _build_spawn_markers() -> void:
 		_markers.append(pillar)
 		_marker_mats.append(mat)
 
-		# 地面魅行进路线：从刷怪点直指中央保护区的流光轨道 + 4 组向心滑动的方向箭头
-		var lane_root := Node3D.new()
-		lane_root.visible = false
-		add_child(lane_root)
-
-		var line_mat := Palette.Additive(Palette.DANGER, 0.24)
-		line_mat.render_priority = 1
-		var line := MeshInstance3D.new()
-		var lm := BoxMesh.new()
-		lm.size = Vector3(0.12, 0.014, 1.0)
-		line.mesh = lm
-		line.material_override = line_mat
-		line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		lane_root.add_child(line)
-
-		var chev_mat := Palette.Additive(Palette.DANGER, 0.62)
-		chev_mat.render_priority = 2
-		var chevrons: Array = []
-		var wing_mesh := BoxMesh.new()
-		wing_mesh.size = Vector3(0.30, 0.022, 0.075)
-		for k in 4:
-			var ch := Node3D.new()
-			for side in [-1.0, 1.0]:
-				var w := MeshInstance3D.new()
-				w.mesh = wing_mesh
-				w.material_override = chev_mat
-				w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				w.position = Vector3(0.10 * side, 0.0, -0.08)
-				w.rotation.y = 0.68 * side
-				ch.add_child(w)
-			lane_root.add_child(ch)
-			chevrons.append(ch)
-
-		_route_lanes.append({
-			"root": lane_root,
-			"line": line,
-			"line_mat": line_mat,
-			"chev_mat": chev_mat,
-			"chevrons": chevrons,
-		})
-
 
 func _update_spawn_markers() -> void:
 	var specs: Array = []
@@ -2425,16 +2382,11 @@ func _update_spawn_markers() -> void:
 	var intensity := 1.0 if is_prep else 0.45
 	var pulse := (0.28 + 0.16 * sin(_now * 3.4)) * intensity
 	var outer_r := minf(sim.spawn_radius, maxf(6.7, sim.grid.FieldRadius() * 0.78))
-	var inner_r := sim.center_radius + 0.22
-	var lane_len := maxf(1.2, outer_r - inner_r)
 
 	for i in _markers.size():
 		var marker: MeshInstance3D = _markers[i]
-		var lane: Dictionary = _route_lanes[i]
-		var lane_root: Node3D = lane["root"]
 		if i >= shown:
 			marker.visible = false
-			lane_root.visible = false
 			continue
 		var spec: Dictionary = specs[i]
 		var angle: float = spec["angle"]
@@ -2451,30 +2403,6 @@ func _update_spawn_markers() -> void:
 		marker.scale = Vector3(1.5, 1.8, 1.5) if is_boss else Vector3.ONE
 		var mat: StandardMaterial3D = _marker_mats[i]
 		mat.albedo_color = Color(col.r, col.g, col.b, pulse)
-
-		# 对齐从外圈刷怪点指向中央红圈的地面行进路线
-		var mid_r := (outer_r + inner_r) * 0.5
-		lane_root.visible = true
-		lane_root.position = Vector3(dir_out.x * mid_r, 0.048, dir_out.y * mid_r)
-		# 本地 +Z 指向中央 (-dir_out)
-		lane_root.rotation.y = atan2(-dir_out.x, -dir_out.y)
-
-		var line: MeshInstance3D = lane["line"]
-		line.scale = Vector3(1.2 if is_boss else 0.75, 1.0, lane_len)
-		var lmat: StandardMaterial3D = lane["line_mat"]
-		lmat.albedo_color = Color(col.r, col.g, col.b, (0.07 + 0.03 * sin(_now * 3.0)) * intensity)
-
-		var cmat: StandardMaterial3D = lane["chev_mat"]
-		cmat.albedo_color = Color(col.r, col.g, col.b, (0.24 + 0.10 * sin(_now * 4.2)) * intensity)
-		var chevs: Array = lane["chevrons"]
-		var flow_speed := 0.44 if is_boss else 0.58
-		for k in chevs.size():
-			var t := fmod(_now * flow_speed + float(k) / float(chevs.size()), 1.0)
-			var ch: Node3D = chevs[k]
-			ch.position = Vector3(0.0, 0.01, -lane_len * 0.5 + t * lane_len)
-			var edge_fade := clampf(minf(t * 5.0, (1.0 - t) * 5.0), 0.25, 1.0)
-			var s_sc := (1.35 if is_boss else 1.0) * edge_fade
-			ch.scale = Vector3(s_sc, 1.0, s_sc)
 
 
 func _marker_specs(grp: Dictionary) -> Array:

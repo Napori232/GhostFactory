@@ -2366,6 +2366,10 @@ func Test_TutorialGuideUI() -> void:
 		var line := String(st.get("line", ""))
 		Check(not line.is_empty() and line.length() <= 48, "第 %d 步对白精炼易读（%d 字）" % [i + 1, line.length()])
 		Check(line.find("搬运手") < 0, "第 %d 步不含已删除的搬运手文案" % (i + 1))
+		Check(not String(st.get("detail", "")).is_empty(), "第 %d 步附带详细规则说明" % (i + 1))
+		Check(not String(st.get("keys", "")).is_empty(), "第 %d 步附带键盘快捷键提示" % (i + 1))
+	Check(not TutorialGuide.STORY_LINES.is_empty(), "教程提供阴间工场故事背景")
+	Check(TutorialGuide.KEY_REFERENCE.size() >= 8, "教程提供完整键盘快捷键速查表")
 
 	# 2. HUD 集成：底部居中对话框 / 幽灵工头立绘头像 / 帮我做信号 / 聚焦高亮 / 隐藏底部提示条防重叠
 	var sim := _new_sim("inc")
